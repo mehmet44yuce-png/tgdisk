@@ -391,3 +391,10 @@ class Wizard:
     @_step
     def install_winfsp(self) -> dict:
         return {"ok": True, "winfsp": bool(self._plat.install_winfsp())}
+
+    @_step
+    def close_window(self) -> dict:
+        window = getattr(self, "_window", None)      # __main__ pencereyi buraya bağlar
+        if window is not None:
+            window.destroy()
+        return {"ok": True}

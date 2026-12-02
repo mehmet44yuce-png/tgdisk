@@ -26,8 +26,14 @@ build = ["pyinstaller>=6.10"]
 [project.scripts]
 tgdisk = "tgdisk.cli:main"
 
+[project.gui-scripts]
+tgdisk-sihirbaz = "tgdisk.gui.__main__:main"
+
 [tool.setuptools.packages.find]
 include = ["tgdisk*"]
+
+[tool.setuptools.package-data]
+tgdisk = ["gui/assets/*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
