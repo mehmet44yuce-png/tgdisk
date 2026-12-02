@@ -1,8 +1,13 @@
 """Sihirbaz arayüzü ile Python tarafının sözleşmesi."""
 
 import inspect
+import json
 import re
+import subprocess
+import sys
 from importlib import resources
+
+import pytest
 
 from tgdisk.gui.wizard import Wizard
 
@@ -44,6 +49,17 @@ def test_no_external_urls():
         text = (ASSETS / name).read_text(encoding="utf-8")
         urls = set(re.findall(r"https?://[^\s\"'<>)]+", text))
         assert urls <= {"https://my.telegram.org"}, (name, urls)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="WebView2 penceresi")
+def test_smoke_opens_hidden_window_and_reaches_python(tmp_path):
+    out = tmp_path / "smoke.json"
+    subprocess.run([sys.executable, "-m", "tgdisk.gui", "--home", str(tmp_path / "h"),
+                    "--smoke", str(out)], timeout=120,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert result == {"band": "Adım 1 / 7: Başlangıç", "api": "function"}
+    assert "state ok" in (tmp_path / "h" / "kurulum.log").read_text(encoding="utf-8")
 
 
 def test_human_steps_are_told_on_screen():

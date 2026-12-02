@@ -5,6 +5,7 @@ venv/
 *.egg-info/
 build/
 dist/
+packaging/downloads/
 .pytest_cache/
 # Yerel çalışma notları (kişisel ayrıntı içerir; depo herkese açık)
 CLAUDE.md
