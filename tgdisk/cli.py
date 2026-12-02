@@ -39,9 +39,11 @@ from pathlib import Path
 from . import __version__, crypto
 from .app import App, AppError, read_vault, save_session, write_vault
 from .backends.base import BackendError
-from .config import Config, Paths, default_home, save_config
+from .config import Config, Paths, save_config
 from .core import DiskError
 from .index import IndexError_, Node, norm_path
+from .joinflow import (check_fresh, finish_join, is_default_home, join_from_backend,  # noqa: F401
+                       list_channels, use_channel)
 from .remember import forget, load_remembered, save_remembered
 
 # -------------------------------------------------------------------- yardımcılar
@@ -205,44 +207,6 @@ async def cmd_setup_code(args, paths: Paths) -> None:
 
 # -------------------------------------------------------------------- katılma (ikinci bilgisayar)
 
-async def join_from_backend(paths: Paths, cfg: Config, backend, unlock) -> bytes:
-    """Var olan kanala katılır: sabitlenmiş kasayı indirir, unlock(kasa) ile ana anahtarı açar,
-    dizini anlık görüntüden kurar; en son kasa ve ayarları yazar. Hata olursa hiçbir şey
-    bırakmaz. Ana anahtarı döner."""
-    import hashlib
-    import json
-    import uuid
-    from .index import Index
-    from .sync.engine import VAULT_EXT, Sync, SyncError
-    doc = await backend.pinned()
-    if doc is None or not doc.name.endswith(VAULT_EXT):
-        raise AppError("Bu kanalda TgDisk kasası yok. Önce asıl bilgisayarda TgDisk'in yeni "
-                       "sürümünü bir kez açın (tgdisk info yeterli).")
-    data = await backend.download(doc.msg_id)
-    master = unlock(json.loads(data))          # yanlış parola: WrongPassword, hiçbir şey yazılmadı
-    paths.ensure()
-    index = Index(paths.index)
-    try:
-        index.set_meta("sync_device", uuid.uuid4().hex)
-        try:
-            await Sync(index, backend, master, paths.tmp).bootstrap()
-        except SyncError as e:
-            raise AppError(str(e)) from e
-        index.set_meta("sync_vault_msg", str(doc.msg_id))
-        index.set_meta("sync_vault_sha", hashlib.sha256(data).hexdigest())
-    except BaseException:
-        index.close()
-        for suffix in ("", "-wal", "-shm"):
-            Path(str(paths.index) + suffix).unlink(missing_ok=True)
-        raise
-    index.close()
-    tmp = paths.vault.with_suffix(".tmp")
-    tmp.write_bytes(data)                       # birebir aynı bayt: yeniden yayımlanmasın
-    os.replace(tmp, paths.vault)
-    save_config(paths, cfg)
-    return master
-
-
 def _unlock_prompt(use_recovery: bool):
     def unlock(vault: dict) -> bytes:
         for attempt in range(3):
@@ -264,9 +228,7 @@ def _yes(question: str) -> bool:
 
 
 async def cmd_join(args, paths: Paths) -> None:
-    if paths.vault.exists() or paths.index.exists():
-        raise AppError(f"Bu bilgisayarda TgDisk zaten kurulu: {paths.home}. Katılma yalnızca "
-                       "yeni kurulumda yapılır.")
+    check_fresh(paths)
     cfg = Config(backend=args.backend)
     tg = None
     if args.backend == "local":
@@ -289,34 +251,35 @@ async def cmd_join(args, paths: Paths) -> None:
         print(f"  Giriş yapıldı: {name}")
     try:
         if tg is not None:
-            channels = await tg.owned_channels()
+            channels = await list_channels(tg)
             if not channels:
                 raise AppError("Bu hesapta size ait bir kanal bulunamadı.")
             print("\nKanallarınız:")
-            for i, (_cid, _ah, title) in enumerate(channels, 1):
-                print(f"  {i}) {title}")
+            for i, ch in enumerate(channels, 1):
+                print(f"  {i}) {ch.title}")
             while True:
                 raw = input("TgDisk'in kullandığı kanalın numarası: ").strip()
                 if raw.isdigit() and 1 <= int(raw) <= len(channels):
                     break
-            cid, ah, title = channels[int(raw) - 1]
-            cfg.channel_id, cfg.channel_access_hash, cfg.channel_title = cid, ah, title
-            tg.channel_id, tg.channel_access_hash = cid, ah
+            use_channel(cfg, tg, channels[int(raw) - 1])
         print("\nKasa indiriliyor...")
-        master = await join_from_backend(paths, cfg, backend, _unlock_prompt(args.recovery))
-        if tg is not None:
-            save_session(paths, master, tg.client.session.save())
+        session = tg.client.session.save() if tg is not None else None
+        master = await join_from_backend(paths, cfg, backend, _unlock_prompt(args.recovery),
+                                         session=session)
     finally:
         if tg is not None:
             await tg.close()
     print(f"\nKatılma tamam. Dosyalar bu bilgisayarda da görünüyor. Veri klasörü: {paths.home}")
-    if sys.platform == "win32" and _yes("Bu bilgisayarda parola hatırlansın mı? (e/h): "):
-        save_remembered(paths, master, read_vault(paths))
-        if paths.home.resolve() != default_home().resolve():
-            # Açılış kaydı tek: deneme / ikinci veri klasörü asıl kurulumun T:'sini ezmesin
-            print("Not: varsayılan dışı veri klasörü; Windows açılışı ayarına dokunulmadı.")
-        elif _yes("T: sürücüsü Windows açılışında kendiliğinden gelsin mi? (e/h): "):
-            await cmd_autostart(argparse.Namespace(state="on", now=True), paths)
+    if sys.platform != "win32" or not _yes("Bu bilgisayarda parola hatırlansın mı? (e/h): "):
+        return
+    if not is_default_home(paths):
+        # Açılış kaydı tek: deneme / ikinci veri klasörü asıl kurulumun T:'sini ezmesin
+        finish_join(paths, master, remember=True, autostart=False, start_now=False)
+        print("Not: varsayılan dışı veri klasörü; Windows açılışı ayarına dokunulmadı.")
+        return
+    auto = _yes("T: sürücüsü Windows açılışında kendiliğinden gelsin mi? (e/h): ")
+    r = finish_join(paths, master, remember=True, autostart=auto, start_now=True)
+    _say_autostart(r.autostart)
 
 
 async def _telegram_setup(paths: Paths, cfg: Config, master: bytes, create_channel: bool) -> None:
@@ -511,49 +474,28 @@ async def cmd_stop(args, paths: Paths) -> None:
 
 
 def _is_running(paths: Paths) -> bool:
-    from .app import AlreadyRunning, InstanceLock
-    lock = InstanceLock(paths.home / "tgdisk.lock")
-    try:
-        lock.acquire()
-    except AlreadyRunning:
-        return True
-    lock.release()
-    return False
+    from .autostart import is_running
+    return is_running(paths)
+
+
+def _say_autostart(state: str, started: bool = False) -> None:
+    if state == "on":
+        print("Otomatik başlatma açıldı: Windows açılınca sürücü pencere açmadan hazır olur.")
+        if started:
+            print("Sürücü şimdi de arka planda başlatıldı (birkaç saniye içinde görünür).")
+    elif state == "skipped-foreign":
+        print("Otomatik başlatma başka bir TgDisk kurulumunu gösteriyor; değiştirilmedi.")
 
 
 async def cmd_autostart(args, paths: Paths) -> None:
-    if sys.platform != "win32":
-        raise AppError("Otomatik başlatma yalnızca Windows'ta")
-    import subprocess
-    import winreg
-    from .mount import autostart_vbs
-    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    vbs = paths.home / "tgdisk-mount.vbs"
+    from .autostart import disable_autostart, enable_autostart
     if args.state == "off":
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as k:
-            try:
-                winreg.DeleteValue(k, "TgDisk")
-            except FileNotFoundError:
-                pass
-        vbs.unlink(missing_ok=True)
+        disable_autostart(paths)
         print("Otomatik başlatma kapatıldı. Açık sürücüyü kapatmak için: tgdisk stop")
         return
-    vbs_text = autostart_vbs(sys.executable)
-    vbs.write_bytes(vbs_text.encode("cp1254", errors="replace"))
-    command = f'wscript.exe //B //Nologo "{vbs}"'
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as k:
-        winreg.SetValueEx(k, "TgDisk", 0, winreg.REG_SZ, command)
-    print("Otomatik başlatma açıldı: Windows açılınca sürücü pencere açmadan hazır olur.")
-    if args.now and not _is_running(paths):
-        # Başlatan terminal/oturum kapansa da yaşasın: mümkünse iş nesnesinden ayrıl.
-        # (DETACHED_PROCESS kullanılmaz: alt süreçler pencere açardı.)
-        base = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
-        try:
-            subprocess.Popen(["wscript.exe", "//B", "//Nologo", str(vbs)],
-                             creationflags=base | subprocess.CREATE_BREAKAWAY_FROM_JOB)
-        except OSError:
-            subprocess.Popen(["wscript.exe", "//B", "//Nologo", str(vbs)], creationflags=base)
-        print("Sürücü şimdi de arka planda başlatıldı (birkaç saniye içinde görünür).")
+    was_running = _is_running(paths)
+    state = enable_autostart(paths, start_now=args.now)
+    _say_autostart(state, started=args.now and not was_running)
 
 
 async def cmd_info(args, paths: Paths) -> None:

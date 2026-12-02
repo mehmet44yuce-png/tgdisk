@@ -142,7 +142,7 @@ def test_revive_renames_colliding_child_instead_of_failing(tmp_path):
 # ---------------------------------------------- 4: --home ile katılma gerçek T: açılışını değiştirmesin
 
 def test_join_with_custom_home_does_not_touch_autostart(tmp_path, master, monkeypatch, capsys):
-    from tgdisk import cli
+    from tgdisk import cli, joinflow
     store = tmp_path / "kanal"
     vault, m, _r = crypto.create_vault("parola-x")
     pa = Paths(tmp_path / "a")
@@ -151,13 +151,14 @@ def test_join_with_custom_home_does_not_touch_autostart(tmp_path, master, monkey
     asyncio.run(_open_close(pa, m))
     called = []
 
-    async def fake_autostart(args, paths):
+    def fake_autostart(paths, start_now):
         called.append(paths.home)
+        return "on"
 
-    monkeypatch.setattr(cli, "cmd_autostart", fake_autostart)
+    monkeypatch.setattr(joinflow, "enable_autostart", fake_autostart)
     monkeypatch.setattr(cli.getpass, "getpass", lambda prompt="": "parola-x")
     monkeypatch.setattr("builtins.input", lambda prompt="": "e")
-    monkeypatch.setattr(cli, "save_remembered", lambda *a, **k: None)
+    monkeypatch.setattr(joinflow, "save_remembered", lambda *a, **k: None)
     monkeypatch.setattr(cli.sys, "platform", "win32")
     cli.main(["--home", str(tmp_path / "b"), "join", "--backend", "local", "--store", str(store)])
     assert called == []
