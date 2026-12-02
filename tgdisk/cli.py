@@ -2,6 +2,7 @@
 
     tgdisk init                 ilk kurulum (kasa, Telegram girişi, kanal)
     tgdisk join                 başka bilgisayardaki TgDisk'e katıl (aynı dosyalar)
+    tgdisk kurulum-kodu         diğer bilgisayarın kurulum sihirbazı için kod
     tgdisk login                Telegram oturumunu yeniden aç
     tgdisk info                 kullanım özeti
     tgdisk mount                T: sürücüsü olarak bağla (Ctrl+C ile kapanır)
@@ -169,18 +170,37 @@ async def cmd_init(args, paths: Paths) -> None:
 
 
 def _ask_api(cfg: Config) -> None:
+    from .setupcode import SetupCodeError, validate_api
     print("Telegram API bilgileri (my.telegram.org > API development tools):")
     while True:
         raw = input("  API ID (yalnızca rakam): ").strip()
-        if raw.isdigit():
-            cfg.api_id = int(raw)
+        try:
+            cfg.api_id = validate_api(raw, "0" * 32)[0]
             break
-        print("  API ID rakamlardan oluşmalı (ör. 1234567).")
+        except SetupCodeError as e:
+            print(f"  {e}")
     while True:
-        cfg.api_hash = input("  API hash (32 karakter): ").strip()
-        if len(cfg.api_hash) == 32 and all(c in "0123456789abcdef" for c in cfg.api_hash.lower()):
+        raw = input("  API hash (32 karakter): ").strip()
+        try:
+            cfg.api_hash = validate_api("0", raw)[1]
             break
-        print("  API hash 32 karakterlik bir koddur (ör. a1b2c3...). Tekrar deneyin.")
+        except SetupCodeError as e:
+            print(f"  {e} Tekrar deneyin.")
+
+
+async def cmd_setup_code(args, paths: Paths) -> None:
+    """Diğer bilgisayarın kurulum sihirbazına yapıştırılacak kodu gösterir. Dosya yazmaz."""
+    from .config import load_config
+    from .setupcode import make_code
+    cfg = load_config(paths)
+    if cfg.backend != "telegram" or not cfg.api_id or not cfg.api_hash:
+        raise AppError("Kurulum kodu yalnız Telegram'a bağlı kurulumda alınabilir.")
+    print("Kurulum kodu:\n")
+    print(f"    {make_code(cfg.api_id, cfg.api_hash, cfg.channel_id)}\n")
+    print("Bu kodu diğer bilgisayardaki TgDisk Kurulum Sihirbazı'nda 'Kurulum kodu' "
+          "kutusuna yapıştırın.")
+    print("Kod API bilgilerinizi içerir; hesabınıza ve dosyalarınıza erişim vermez. "
+          "Yalnız kendinize gönderin, kurulumdan sonra silin.")
 
 
 # -------------------------------------------------------------------- katılma (ikinci bilgisayar)
@@ -708,6 +728,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--recovery", action="store_true", help="parola yerine kurtarma anahtarıyla")
     p.set_defaults(fn=cmd_join)
 
+    sp.add_parser("kurulum-kodu", help="diğer bilgisayarın kurulum sihirbazı için kod göster"
+                  ).set_defaults(fn=cmd_setup_code)
     sp.add_parser("login", help="Telegram oturumunu yeniden aç").set_defaults(fn=cmd_login)
 
     p = sp.add_parser("passwd", help="parolayı değiştir")
