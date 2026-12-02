@@ -20,6 +20,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+gui = ["pywebview>=5", "qrcode>=7.4"]
+build = ["pyinstaller>=6.10"]
 
 [project.scripts]
 tgdisk = "tgdisk.cli:main"

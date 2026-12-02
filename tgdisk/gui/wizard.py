@@ -1,0 +1,393 @@
+"""Kurulum sihirbazının Python tarafı: pencereden (JavaScript) çağrılan adımlar.
+
+Her genel metot JSON'a çevrilebilir bir sözlük döner ve istisna fırlatmaz; hata
+``{"ok": False, "error": "<Türkçe mesaj>"}`` olur. Telegram işleri arka plandaki tek bir
+asyncio döngüsünde koşar; giriş sırasında Telegram'ın istediği kod ve parolalar
+geri çağırmalarla sorulur ve pencereden gelen yanıtla devam eder.
+
+Günlük (<veri klasörü>/kurulum.log) yalnız adım adını ve sonucu (ok / hata:<tür>) tutar;
+kurulum kodu, API bilgisi, telefon, kod ve parolalar hiçbir zaman yazılmaz.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import functools
+import queue
+import threading
+from datetime import datetime
+from typing import Any, Callable
+
+from .. import __version__, crypto
+from ..app import AppError
+from ..backends.base import BackendError
+from ..config import Config, Paths, load_config
+from ..joinflow import (Channel, check_fresh, finish_join, is_default_home, join_from_backend,
+                        list_channels, preferred_index, use_channel)
+from ..setupcode import SetupCodeError, parse_code, validate_api
+
+EVENT_TIMEOUT = 120.0          # Telegram'ın bir sonraki isteği için en uzun bekleme (sn)
+TELEGRAM_SITE = "https://my.telegram.org"
+
+
+class WizardError(Exception):
+    """Kullanıcıya olduğu gibi gösterilecek mesaj."""
+
+
+def user_message(e: BaseException) -> str:
+    if isinstance(e, (WizardError, SetupCodeError, AppError, BackendError)):
+        return str(e)
+    if isinstance(e, crypto.WrongPassword):
+        return "Parola yanlış. Tekrar deneyin."
+    name = type(e).__name__
+    if name == "FloodWaitError":
+        minutes = max(1, int(getattr(e, "seconds", 60)) // 60)
+        return (f"Telegram çok fazla deneme yüzünden bekletiyor; yaklaşık {minutes} dk sonra "
+                "yeniden deneyin.")
+    known = {
+        "PhoneNumberInvalidError": "Telefon numarası geçersiz.",
+        "PhoneNumberBannedError": "Bu numara Telegram tarafından engellenmiş.",
+        "ApiIdInvalidError": ("API bilgileri geçersiz. Asıl bilgisayarda kurulum kodunu "
+                              "yeniden alın."),
+        "PhoneCodeExpiredError": "Kodun süresi doldu. Telefonla girişi baştan yapın.",
+        "AuthKeyUnregisteredError": "Telegram oturumu kapandı. Girişi baştan yapın.",
+    }
+    if name in known:
+        return known[name]
+    if isinstance(e, (ConnectionError, OSError, asyncio.TimeoutError)):
+        return "Telegram'a bağlanılamadı. İnternet bağlantısını kontrol edip yeniden deneyin."
+    return f"Beklenmedik hata ({name}). Pencereyi kapatıp yeniden deneyin."
+
+
+def qr_svg(url: str) -> str:
+    import qrcode
+    import qrcode.image.svg
+    img = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage, box_size=12, border=2)
+    out = img.to_string()
+    return out.decode("utf-8") if isinstance(out, bytes) else out
+
+
+class LoopRunner:
+    """Arka plan iş parçacığında tek asyncio döngüsü."""
+
+    def __init__(self):
+        self.loop = asyncio.new_event_loop()
+        self._thread = threading.Thread(target=self.loop.run_forever, daemon=True,
+                                        name="tgdisk-sihirbaz")
+        self._thread.start()
+
+    def submit(self, coro) -> concurrent.futures.Future:
+        return asyncio.run_coroutine_threadsafe(coro, self.loop)
+
+    def run(self, coro, timeout: float | None = None) -> Any:
+        return self.submit(coro).result(timeout)
+
+    def call(self, fn: Callable, *args) -> None:
+        self.loop.call_soon_threadsafe(fn, *args)
+
+    def stop(self) -> None:
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self._thread.join(5)
+
+
+def _step(fn):
+    """Adımı günlüğe yazar (yalnız ad ve sonuç türü) ve istisnayı Türkçe mesaja çevirir."""
+    name = fn.__name__
+
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        try:
+            result = fn(self, *args, **kwargs)
+        except Exception as e:  # noqa: BLE001 - pencereye her durumda yanıt dönmeli
+            self._log(name, f"hata:{type(e).__name__}")
+            return {"ok": False, "error": user_message(e)}
+        self._log(name, "ok")
+        return result
+    return wrapper
+
+
+class Wizard:
+    def __init__(self, paths: Paths, platform, backend_factory: Callable[[Config], Any],
+                 loop_runner: LoopRunner | None = None):
+        self._paths = paths
+        self._plat = platform
+        self._factory = backend_factory
+        self._runner = loop_runner or LoopRunner()
+        self._cfg = Config()
+        self._code_channel: int | None = None
+        self._tg = None
+        self._login: concurrent.futures.Future | None = None
+        self._events: queue.Queue = queue.Queue()
+        self._waiting: asyncio.Future | None = None
+        self._svg = ""
+        self._logged_in = False
+        self._channels: list[Channel] = []
+        self._master: bytes | None = None
+        self._log_lock = threading.Lock()
+
+    # ------------------------------------------------------------ iç yardımcılar
+
+    def _log(self, step: str, result: str) -> None:
+        try:
+            with self._log_lock:
+                self._paths.home.mkdir(parents=True, exist_ok=True)
+                with open(self._paths.home / "kurulum.log", "a", encoding="utf-8") as f:
+                    f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S} {step} {result}\n")
+        except OSError:
+            pass
+
+    def _installed(self) -> bool:
+        return self._paths.vault.exists() or self._paths.index.exists()
+
+    def _require_api(self) -> None:
+        if not self._cfg.api_id or not self._cfg.api_hash:
+            raise WizardError("Önce kurulum kodunu girin.")
+
+    def _end_login(self) -> None:
+        if self._login is not None and not self._login.done():
+            self._login.cancel()
+        self._login = None
+        self._waiting = None
+        self._logged_in = False
+        tg, self._tg = self._tg, None
+        if tg is not None:
+            try:
+                self._runner.run(tg.close(), timeout=15)
+            except Exception:  # noqa: BLE001 - kapanırken hata önemsiz
+                pass
+
+    def _begin_login(self, start: Callable[[Any], Any]) -> None:
+        self._end_login()
+        self._events = queue.Queue()
+        self._tg = tg = self._factory(self._cfg)
+        self._login = self._runner.submit(self._login_task(start(tg), self._events))
+
+    async def _login_task(self, coro, events: queue.Queue) -> None:
+        try:
+            name = await coro
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - pencereye iletilir
+            events.put(("error", e))
+            return
+        events.put(("done", name))
+
+    def _asker(self, kind: str):
+        async def ask():
+            fut = asyncio.get_running_loop().create_future()
+            self._waiting = fut
+            self._events.put(("need", kind))
+            return await fut
+        return ask
+
+    def _show_qr(self, url: str) -> None:
+        self._svg = qr_svg(url)
+        self._events.put(("qr", self._svg))
+
+    def _next_event(self) -> tuple[str, Any]:
+        try:
+            return self._events.get(timeout=EVENT_TIMEOUT)
+        except queue.Empty:
+            raise WizardError("Telegram yanıt vermedi. İnternet bağlantısını kontrol edip "
+                              "yeniden deneyin.") from None
+
+    def _answer(self, value: str) -> None:
+        fut, self._waiting = self._waiting, None
+        if fut is None or fut.done():
+            raise WizardError("Şu an Telegram bir yanıt beklemiyor. Girişi baştan yapın.")
+        self._runner.call(fut.set_result, value)
+
+    def _outcome(self, event: tuple[str, Any], retry_kind: str | None = None,
+                 retry_msg: str = "") -> dict:
+        kind, val = event
+        if kind == "error":
+            raise val
+        if kind == "done":
+            self._logged_in = True
+            return {"ok": True, "status": "done", "name": val}
+        if kind == "need" and val == retry_kind:
+            raise WizardError(retry_msg)
+        if kind == "need":
+            return {"ok": True, "status": val}
+        raise WizardError("Beklenmedik giriş adımı. Girişi baştan yapın.")
+
+    def _shutdown(self) -> None:
+        try:
+            self._end_login()
+        finally:
+            self._runner.stop()
+
+    # ------------------------------------------------------------ pencere adımları
+
+    @_step
+    def state(self) -> dict:
+        return {"ok": True, "installed": self._installed(),
+                "winfsp": bool(self._plat.winfsp_installed()), "version": __version__,
+                "default_home": is_default_home(self._paths)}
+
+    @_step
+    def set_code(self, code: str) -> dict:
+        check_fresh(self._paths)
+        sc = parse_code(code)
+        self._cfg.api_id, self._cfg.api_hash = sc.api_id, sc.api_hash
+        self._code_channel = sc.channel_id
+        return {"ok": True, "preferred_channel": sc.channel_id is not None}
+
+    @_step
+    def set_api(self, api_id: str, api_hash: str) -> dict:
+        check_fresh(self._paths)
+        self._cfg.api_id, self._cfg.api_hash = validate_api(api_id, api_hash)
+        self._code_channel = None
+        return {"ok": True}
+
+    @_step
+    def qr_start(self) -> dict:
+        self._require_api()
+        check_fresh(self._paths)
+        self._svg = ""
+        self._begin_login(lambda tg: tg.login_qr(show_url=self._show_qr,
+                                                 password=self._asker("password")))
+        kind, val = self._next_event()
+        if kind == "qr":
+            return {"ok": True, "svg": val}
+        if kind == "error":
+            raise val
+        raise WizardError("QR kodu alınamadı. Yeniden deneyin.")
+
+    @_step
+    def qr_poll(self) -> dict:
+        try:
+            kind, val = self._events.get_nowait()
+        except queue.Empty:
+            return {"ok": True, "status": "waiting", "svg": self._svg}
+        if kind == "qr":
+            return {"ok": True, "status": "waiting", "svg": val}
+        if kind == "error" and isinstance(val, BackendError) and "zaman aşımı" in str(val):
+            return {"ok": True, "status": "expired"}
+        return self._outcome((kind, val))
+
+    @_step
+    def phone_start(self, phone: str) -> dict:
+        from ..cli import normalize_phone
+        self._require_api()
+        check_fresh(self._paths)
+        try:
+            number = normalize_phone(str(phone))
+        except ValueError as e:
+            raise WizardError(str(e)) from None
+        self._begin_login(lambda tg: tg.login_interactive(
+            phone=lambda: number, code=self._asker("code"), password=self._asker("password")))
+        event = self._next_event()
+        if event == ("need", "code"):
+            return {"ok": True, "phone": number}
+        return self._outcome(event)
+
+    @_step
+    def phone_code(self, code: str) -> dict:
+        self._answer("".join(str(code).split()))
+        return self._outcome(self._next_event(), "code",
+                             "Kod yanlış. Telegram'dan gelen kodu yeniden yazın.")
+
+    @_step
+    def twofa(self, password: str) -> dict:
+        self._answer(str(password))
+        return self._outcome(self._next_event(), "password",
+                             "İki adımlı doğrulama: parola yanlış. Tekrar deneyin.")
+
+    @_step
+    def channels(self) -> dict:
+        if not self._logged_in or self._tg is None:
+            raise WizardError("Önce Telegram'a giriş yapın.")
+        chans = self._runner.run(list_channels(self._tg), timeout=EVENT_TIMEOUT)
+        if not chans:
+            raise WizardError("Bu hesapta TgDisk kanalı yok. Asıl bilgisayarda kullandığınız "
+                              "Telegram hesabıyla girdiğinizden emin olun.")
+        self._channels = chans
+        return {"ok": True,
+                "channels": [{"index": i, "title": c.title} for i, c in enumerate(chans)],
+                "selected": preferred_index(chans, self._code_channel)}
+
+    @_step
+    def choose_channel(self, index: int) -> dict:
+        if self._tg is None or not isinstance(index, int) or isinstance(index, bool) \
+                or not 0 <= index < len(self._channels):
+            raise WizardError("Listeden bir kanal seçin.")
+        use_channel(self._cfg, self._tg, self._channels[index])
+        return {"ok": True}
+
+    @_step
+    def unlock(self, secret: str, recovery: bool) -> dict:
+        if self._tg is None or not self._logged_in or self._cfg.channel_id is None:
+            raise WizardError("Önce kanalı seçin.")
+        check_fresh(self._paths)
+        secret = str(secret)
+
+        def opener(vault: dict) -> bytes:
+            if not recovery:
+                return crypto.unlock_vault(vault, secret)
+            try:
+                return crypto.unlock_vault_with_recovery(vault, secret)
+            except (crypto.CryptoError, ValueError):
+                raise WizardError("Kurtarma anahtarı yanlış. Tekrar deneyin.") from None
+
+        session = self._tg.client.session.save()
+        self._master = self._runner.run(
+            join_from_backend(self._paths, self._cfg, self._tg, opener, session=session))
+        tg, self._tg = self._tg, None
+        self._logged_in = False
+        try:
+            self._runner.run(tg.close(), timeout=15)
+        except Exception:  # noqa: BLE001 - kayıtlar yazıldı; kapanış hatası önemsiz
+            pass
+        return {"ok": True}
+
+    @_step
+    def finish(self, autostart: bool) -> dict:
+        if self._master is None:
+            raise WizardError("Önce parolayı girin.")
+        r = finish_join(self._paths, self._master, remember=True, autostart=bool(autostart),
+                        start_now=False)
+        drive = load_config(self._paths).mount_drive
+        out: dict = {"ok": True, "autostart": r.autostart, "started": False, "drive": drive}
+        notes = []
+        if not is_default_home(self._paths):
+            notes.append("Bu bir deneme klasörü: Windows açılışı ayarına ve "
+                         f"{drive} sürücüsüne dokunulmadı.")
+        elif not self._plat.winfsp_installed():
+            notes.append(f"{drive} açılamadı: WinFsp eksik. 'WinFsp'i kur' ile kurup "
+                         "yeniden deneyin.")
+        else:
+            out["started"] = bool(self._plat.start_drive(self._paths))
+        if r.autostart == "skipped-foreign":
+            notes.append("Windows açılışı başka bir TgDisk kurulumunu başlatıyor; "
+                         "değiştirilmedi.")
+        if notes:
+            out["warning"] = " ".join(notes)
+        return out
+
+    @_step
+    def cancel(self) -> dict:
+        self._end_login()
+        return {"ok": True}
+
+    @_step
+    def drive_ready(self) -> dict:
+        drive = load_config(self._paths).mount_drive
+        return {"ok": True, "ready": bool(self._plat.drive_ready(drive))}
+
+    @_step
+    def open_drive(self) -> dict:
+        self._plat.open_drive(load_config(self._paths).mount_drive)
+        return {"ok": True}
+
+    @_step
+    def open_url(self, url: str) -> dict:
+        if url != TELEGRAM_SITE:
+            raise WizardError("Bu adres açılamaz.")
+        self._plat.open_url(url)
+        return {"ok": True}
+
+    @_step
+    def install_winfsp(self) -> dict:
+        return {"ok": True, "winfsp": bool(self._plat.install_winfsp())}
