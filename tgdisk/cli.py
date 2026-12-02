@@ -38,7 +38,7 @@ from pathlib import Path
 from . import __version__, crypto
 from .app import App, AppError, read_vault, save_session, write_vault
 from .backends.base import BackendError
-from .config import Config, Paths, save_config
+from .config import Config, Paths, default_home, save_config
 from .core import DiskError
 from .index import IndexError_, Node, norm_path
 from .remember import forget, load_remembered, save_remembered
@@ -292,7 +292,10 @@ async def cmd_join(args, paths: Paths) -> None:
     print(f"\nKatılma tamam. Dosyalar bu bilgisayarda da görünüyor. Veri klasörü: {paths.home}")
     if sys.platform == "win32" and _yes("Bu bilgisayarda parola hatırlansın mı? (e/h): "):
         save_remembered(paths, master, read_vault(paths))
-        if _yes("T: sürücüsü Windows açılışında kendiliğinden gelsin mi? (e/h): "):
+        if paths.home.resolve() != default_home().resolve():
+            # Açılış kaydı tek: deneme / ikinci veri klasörü asıl kurulumun T:'sini ezmesin
+            print("Not: varsayılan dışı veri klasörü; Windows açılışı ayarına dokunulmadı.")
+        elif _yes("T: sürücüsü Windows açılışında kendiliğinden gelsin mi? (e/h): "):
             await cmd_autostart(argparse.Namespace(state="on", now=True), paths)
 
 

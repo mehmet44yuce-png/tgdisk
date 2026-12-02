@@ -8,12 +8,12 @@ import sys
 from pathlib import Path
 
 from . import crypto
-from .backends.base import Backend, BackendError
+from .backends.base import Backend
 from .backends.local import LocalBackend
 from .config import Config, Paths, load_config
 from .core import Disk
 from .index import Index
-from .sync.engine import Sync, SyncError
+from .sync.engine import Sync
 
 _AAD_SESSION = b"tgdisk/session"
 
@@ -155,10 +155,11 @@ class App:
                 await disk.recover_interrupted()
                 try:
                     await sync.start()
-                except (SyncError, BackendError, crypto.CryptoError) as e:
+                except Exception as e:  # noqa: BLE001 - Telethon bağlantı hataları da dahil
                     # Eşitleme koparsa disk yerel dizinle çalışmaya devam eder
-                    app.sync_warning = str(e)
-                    say(f"Uyarı: diğer bilgisayarlarla eşitlenemedi ({e}); daha sonra yeniden denenecek.")
+                    app.sync_warning = why = str(e) or type(e).__name__
+                    say(f"Uyarı: diğer bilgisayarlarla eşitlenemedi ({why}); "
+                        "daha sonra yeniden denenecek.")
             return app
         except BaseException:
             if index is not None:

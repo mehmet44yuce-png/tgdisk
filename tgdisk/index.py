@@ -418,10 +418,7 @@ class Index:
                 raise IndexError_("Önce üst klasör geri alınmalı")
             if self.child(n.parent_id, n.name):
                 raise AlreadyExists(f"Aynı adda kayıt var: {n.name}")
-            stamp = n.deleted_at
-            for nid in self._subtree(node_id):
-                self.db.execute(
-                    "UPDATE nodes SET deleted_at=NULL WHERE id=? AND deleted_at=?", (nid, stamp))
+            self._revive(node_id, n.deleted_at)
             self._emit_place(node_id)
 
     def trash_children(self, node_id: int) -> list[Node]:
@@ -450,12 +447,10 @@ class Index:
                     raise AlreadyExists(f"Hedefte zaten var: {new_name}")
                 self._mark_deleted(existing.id, time.time())
                 self._emit_place(existing.id)
-            stamp = n.deleted_at
-            for nid in self._subtree(node_id):
-                self.db.execute(
-                    "UPDATE nodes SET deleted_at=NULL WHERE id=? AND deleted_at=?", (nid, stamp))
+            # önce taşı (hedef ad yukarıda boş), sonra alt ağacı geri al
             self.db.execute("UPDATE nodes SET parent_id=?, name=? WHERE id=?",
                             (new_parent_id, new_name, node_id))
+            self._revive(node_id, n.deleted_at)
             self._emit_place(node_id)
             self._touch(new_parent_id)
 
@@ -571,6 +566,38 @@ class Index:
         for nid in self._subtree(node_id):
             self.db.execute(
                 "UPDATE nodes SET deleted_at=? WHERE id=? AND deleted_at IS NULL", (stamp, nid))
+
+    def _occupant(self, parent_id: int, name: str, stamp: float | None) -> Node | None:
+        """parent/name'de verilen damgayla duran kayıt (stamp None = canlı kayıt). Aynı damgayla
+        çöpte duranlar klasörle birlikte geri gelir; ad çakışması onlar arasında da önlenir."""
+        r = self.db.execute(
+            "SELECT * FROM nodes WHERE parent_id=? AND name=? AND deleted_at IS ? "
+            "AND state='ready'", (parent_id, name, stamp)).fetchone()
+        return Node.from_row(r) if r else None
+
+    def _conflict_name(self, parent_id: int, name: str, uid: str,
+                       stamp: float | None = None) -> str:
+        for n in (4, 8, len(uid)):
+            cand = f"{name} (çakışma {uid[:n]})"
+            if self._occupant(parent_id, cand, stamp) is None:
+                return cand
+        return f"{name} (çakışma {uid} {time.time_ns()})"
+
+    def _revive(self, node_id: int, stamp: float) -> None:
+        """Alt ağaçta bu damgayla çöpte olanları geri alır (üstler önce). Canlı aynı adlı kayıt
+        varsa geri gelen çakışma adı alır; kardeşler arasında (rev, uid) büyük olan adı tutar,
+        sıra her bilgisayarda aynıdır."""
+        rows = self.db.execute(
+            "WITH RECURSIVE t(id, d) AS (SELECT ?, 0 UNION ALL "
+            "SELECT n.id, t.d + 1 FROM nodes n JOIN t ON n.parent_id = t.id) "
+            "SELECT n.id, n.parent_id, n.name, n.uid FROM t JOIN nodes n ON n.id = t.id "
+            "WHERE n.deleted_at = ? ORDER BY t.d, n.rev < 0 DESC, n.rev DESC, n.uid DESC",
+            (node_id, stamp)).fetchall()
+        for r in rows:
+            if self.child(r["parent_id"], r["name"]) is not None:
+                self.db.execute("UPDATE nodes SET name=? WHERE id=?",
+                                (self._conflict_name(r["parent_id"], r["name"], r["uid"]), r["id"]))
+            self.db.execute("UPDATE nodes SET deleted_at=NULL WHERE id=?", (r["id"],))
 
 
 class _Tx:

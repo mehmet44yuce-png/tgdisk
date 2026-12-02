@@ -162,29 +162,43 @@ class Sync:
 
     def _apply_journal(self, payload: dict, msg_id: int) -> int:
         mine = self.index.device_id
-        db = self.index.db
         n = 0
-        for i, op in enumerate(payload.get("ops", [])):
+        items = payload.get("ops") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            self.say(f"Eşitleme: tanınmayan kayıt atlandı (mesaj {msg_id})")
+            return 0
+        for i, op in enumerate(items):
             pos = msg_id * POS_MUL + i
-            op_id = op.get("id")
-            seen = db.execute("SELECT pos FROM sync_seen WHERE op_id=?", (op_id,)).fetchone()
-            if seen is not None:
-                if op.get("dev") == mine and pos < seen["pos"]:
-                    self._first_position(op, seen["pos"], pos)
-                continue
-            if op.get("dev") == mine:
-                r = db.execute("SELECT seq FROM sync_outbox WHERE op_id=?", (op_id,)).fetchone()
-                if r is not None:                # gönderildi ama işaretlenemedi (çökme)
-                    self.index.mark_sent([(r["seq"], pos)])
-                continue
-            try:
-                apply_op(self.index, op, pos)
-            except Exception as e:  # noqa: BLE001 - tek bozuk kayıt eşitlemeyi durdurmasın
-                self.say(f"Eşitleme: uygulanamayan kayıt atlandı ({op.get('op')}: {e})")
-            db.execute("INSERT OR IGNORE INTO sync_seen(op_id, pos, ts) VALUES (?,?,?)",
-                       (op_id, pos, op.get("ts", time.time())))
-            n += 1
+            try:                                 # tek bozuk kayıt eşitlemeyi durdurmasın
+                with self.index.transaction():
+                    n += self._apply_entry(op, pos, mine)
+            except Exception as e:  # noqa: BLE001
+                kind = op.get("op") if isinstance(op, dict) else type(op).__name__
+                self.say(f"Eşitleme: uygulanamayan kayıt atlandı ({kind}: {e})")
         return n
+
+    def _apply_entry(self, op: dict, pos: int, mine: str) -> int:
+        db = self.index.db
+        op_id = op["id"]
+        if not isinstance(op_id, str):
+            raise ValueError("kayıt kimliği yok")
+        seen = db.execute("SELECT pos FROM sync_seen WHERE op_id=?", (op_id,)).fetchone()
+        if seen is not None:
+            if op.get("dev") == mine and pos < seen["pos"]:
+                self._first_position(op, seen["pos"], pos)
+            return 0
+        if op.get("dev") == mine:
+            r = db.execute("SELECT seq FROM sync_outbox WHERE op_id=?", (op_id,)).fetchone()
+            if r is not None:                    # gönderildi ama işaretlenemedi (çökme)
+                self.index.mark_sent([(r["seq"], pos)])
+            return 0
+        try:
+            apply_op(self.index, op, pos)
+        except Exception as e:  # noqa: BLE001 - uygulanamasa da görüldü sayılır
+            self.say(f"Eşitleme: uygulanamayan kayıt atlandı ({op.get('op')}: {e})")
+        db.execute("INSERT OR IGNORE INTO sync_seen(op_id, pos, ts) VALUES (?,?,?)",
+                   (op_id, pos, op.get("ts", time.time())))
+        return 1
 
     def _first_position(self, op: dict, later: int, first: int) -> None:
         """Kendi op'umuz kanala iki kez gitmiş: geçerli konum ilk görünüşüdür (diğer
@@ -199,6 +213,8 @@ class Sync:
     async def snapshot(self) -> int | None:
         """Dizinin tamamını şifreli tek belge olarak yükler. Bekleyen yerel ya da uzak
         değişiklik varsa almaz (None). Yeni bilgisayar buradan başlar."""
+        if pending_count(self.index):
+            return None                          # bekleyen uzak kayıt: kanala sormadan vazgeç
         await self.pull()
         await self.push()
         if self.index.unsent_count() or pending_count(self.index):
@@ -297,9 +313,10 @@ class Sync:
                         await self.publish_vault()
                         if self.index.get_meta("sync_last_snapshot") is None:
                             await self.snapshot()      # açılışta ağ yoksa geçiş burada biter
+                        else:
+                            await self.snapshot_if_due()   # yoklama aralığında en çok bir kez
                         self.last_ok = time.time()
                         next_pull = now + ops.PULL_INTERVAL
-                    await self.snapshot_if_due()
                     if flush_orphans is not None and now >= next_flush:
                         await flush_orphans()
                         next_flush = now + ops.FLUSH_EVERY

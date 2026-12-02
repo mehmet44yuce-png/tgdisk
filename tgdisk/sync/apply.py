@@ -7,7 +7,8 @@ Kurallar (spec: "Yapıcı kontrolünden sonra verilen kararlar"):
 - Aynı klasörde aynı adlı iki canlı kayıt: `(rev, uid)` büyük olan adı tutar; kaybeden dosya
   çöpe gider, kaybeden klasör "ad (çakışma xxxx)" olur. Hiçbir şey kaybolmaz.
 - Üst klasörü (ya da kendisi) henüz bilinmeyen op bekletilir; gelince uygulanır. 24 saati
-  aşan oluşturma op'u "Kurtarılanlar" klasörüne bağlanır, yerleşim op'u atılır.
+  aşan oluşturma op'u ve kaydı burada olan taşıma op'u "Kurtarılanlar" klasörüne bağlanır;
+  kaydın kendisi hiç gelmeyen yerleşim op'u atılır. Bozuk bekleyen kayıt yalnızca kendisi atılır.
 - Çöpteki klasörün altına gelen kayıt onunla birlikte çöpte sayılır.
 - Kalıcı silme kesindir; parçaları silen bilgisayar Telegram'dan siler (burada kuyruğa girmez).
 
@@ -51,18 +52,41 @@ def retry_pending(index: Index, now: float) -> int:
             op = json.loads(r["body"])
             if index.node_by_uid(r["wait_uid"]) is not None:
                 index.db.execute("DELETE FROM sync_pending WHERE id=?", (r["id"],))
-                _apply(index, op, r["pos"])
+                _apply_isolated(index, op, r["pos"])
                 n += 1
             elif now - r["added"] > RESCUE_AFTER:
                 index.db.execute("DELETE FROM sync_pending WHERE id=?", (r["id"],))
-                if op.get("op") in ("mkdir", "file") and r["wait_uid"] == op.get("parent"):
-                    _rescue_folder(index)
-                    _apply(index, dict(op, parent=RESCUE_UID), r["pos"])
-                    log.warning("Üst klasörü gelmeyen kayıt kurtarıldı: %s", op.get("name"))
+                if _rescuable(index, op, r["wait_uid"]):
+                    if _apply_isolated(index, dict(op, parent=RESCUE_UID), r["pos"], rescue=True):
+                        log.warning("Üst klasörü gelmeyen kayıt kurtarıldı: %s", op.get("name"))
                 else:
                     log.warning("Kaydı hiç gelmeyen değişiklik atıldı (%s)", op.get("op"))
                 n += 1
     return n
+
+
+def _rescuable(index: Index, op: dict, wait_uid: str) -> bool:
+    """Yalnızca üst klasörü beklenen kayıt kurtarılır: oluşturma ya da (kaydı burada olan)
+    taşıma. Kalıcı silinmiş klasöre taşınan dosya kaybolmasın (spec, karar 5)."""
+    if wait_uid != op.get("parent"):
+        return False
+    if op.get("op") in ("mkdir", "file"):
+        return True
+    return op.get("op") == "place" and index.node_by_uid(op.get("uid")) is not None
+
+
+def _apply_isolated(index: Index, op: dict, pos: int, rescue: bool = False) -> bool:
+    """Bekleyen bir kaydı kendi işlemi içinde uygular; bozuksa yalnızca o kayıt atılır
+    (uyandıran kaydın ya da diğer bekleyenlerin uygulanması geri alınmaz)."""
+    try:
+        with index.transaction():
+            if rescue:
+                _rescue_folder(index)
+            _apply(index, op, pos)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log.warning("Uygulanamayan bekleyen eşitleme kaydı atıldı (%s): %s", op.get("op"), e)
+        return False
 
 
 # ------------------------------------------------------------------ uygulama
@@ -91,9 +115,8 @@ def _create(index: Index, op: dict, pos: int) -> None:
         log.warning("Üst kayıt klasör değil, atlandı: %s", op.get("name"))
         return
     is_dir = op["op"] == "mkdir"
-    name, deleted = op["name"], parent.deleted_at       # çöpteki klasöre gelen onunla çöpte
-    if deleted is None:
-        name, deleted = _make_room(index, parent.id, name, pos, uid, is_dir, op["ts"], None)
+    # çöpteki klasöre gelen onunla çöpte (_make_room üst klasörün damgasını döner)
+    name, deleted = _make_room(index, parent, op["name"], pos, uid, is_dir, op["ts"], None)
     if is_dir:
         cur = index.db.execute(
             "INSERT INTO nodes(uid, parent_id, name, is_dir, mtime, ctime, deleted_at, rev) "
@@ -126,11 +149,10 @@ def _place(index: Index, op: dict, pos: int) -> None:
         log.warning("Geçersiz taşıma atlandı: %s", op.get("name"))
         return
     target = op["del"]
-    if target is None and newp.deleted_at is not None:
-        target = newp.deleted_at                 # çöpteki klasöre taşınan onunla çöpte
     name = op["name"]
-    if target is None:
-        name, target = _make_room(index, newp.id, name, pos, n.uid, n.is_dir, op["ts"], n.id)
+    if target is None or target == newp.deleted_at:
+        # canlı ya da çöpteki klasörle birlikte duracak: aynı damgalı kardeşle ad çakışmasın
+        name, target = _make_room(index, newp, name, pos, n.uid, n.is_dir, op["ts"], n.id)
     cur = n.deleted_at
     if target is not None:
         if cur is None:
@@ -162,35 +184,35 @@ def _key(n: Node) -> tuple:
     return (_INF if n.rev < 0 else n.rev, n.uid)
 
 
-def _make_room(index: Index, parent_id: int, name: str, pos: int, uid: str, is_dir: bool,
+def _make_room(index: Index, parent: Node, name: str, pos: int, uid: str, is_dir: bool,
                ts: float, self_id: int | None) -> tuple[str, float | None]:
-    """Gelen kaydı (pos, uid) parent/name'e canlı yerleştirmeden önce çakışmayı çözer.
-    Dönüş: gelenin kullanacağı ad ve (kaybederse) çöp damgası."""
-    occ = index.child(parent_id, name)
+    """Gelen kaydı (pos, uid) parent/name'e yerleştirmeden önce çakışmayı çözer. Üst klasör
+    çöpteyse gelen onunla aynı damgayı alır; o damgayla orada duran kardeş (klasörle birlikte
+    geri gelecek olan) aynı kurala tabidir, yoksa geri almada iki kayıt aynı adı ister.
+    Dönüş: gelenin kullanacağı ad ve çöp damgası (canlıysa None)."""
+    stamp = parent.deleted_at
+    occ = index._occupant(parent.id, name, stamp)
     if occ is None or occ.id == self_id:
-        return name, None
+        return name, stamp
     if (pos, uid) > _key(occ):
         if occ.is_dir:
             index.db.execute("UPDATE nodes SET name=? WHERE id=?",
-                             (_conflict_name(index, parent_id, name, occ.uid), occ.id))
-        else:
+                             (index._conflict_name(parent.id, name, occ.uid, stamp), occ.id))
+        elif stamp is None:
             index._mark_deleted(occ.id, ts)
-        return name, None
+        else:
+            _restamp(index, occ.id, stamp, ts)
+        return name, stamp
     if is_dir:
-        return _conflict_name(index, parent_id, name, uid), None
+        return index._conflict_name(parent.id, name, uid, stamp), stamp
     return name, ts
-
-
-def _conflict_name(index: Index, parent_id: int, name: str, uid: str) -> str:
-    for n in (4, 8, len(uid)):
-        cand = f"{name} (çakışma {uid[:n]})"
-        if index.child(parent_id, cand) is None:
-            return cand
-    return f"{name} (çakışma {uid} {time.time_ns()})"
 
 
 def _restamp(index: Index, node_id: int, old: float, new: float | None) -> None:
     """Düğümle aynı damgayla çöpe gitmiş alt ağacın damgasını değiştirir (None = geri al)."""
+    if new is None:
+        index._revive(node_id, old)
+        return
     for nid in index._subtree(node_id):
         index.db.execute("UPDATE nodes SET deleted_at=? WHERE id=? AND deleted_at=?",
                          (new, nid, old))
@@ -217,7 +239,7 @@ def _wake(index: Index, uid: str) -> None:
         "SELECT id, pos, body FROM sync_pending WHERE wait_uid=? ORDER BY pos", (uid,)).fetchall()
     index.db.executemany("DELETE FROM sync_pending WHERE id=?", [(r["id"],) for r in rows])
     for r in rows:
-        _apply(index, json.loads(r["body"]), r["pos"])
+        _apply_isolated(index, json.loads(r["body"]), r["pos"])
 
 
 def _free_name(index: Index, parent_id: int, name: str) -> str:
