@@ -7,8 +7,12 @@ Kanaldaki belge türleri uzantıdan anlaşılır (adlar rastgele):
 from __future__ import annotations
 
 import base64
+import hashlib
+import json
+import os
 import secrets
 import time
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -39,6 +43,74 @@ class Sync:
         self.vault_path = vault_path
         self.last_ok: float | None = None
         self.last_error: str | None = None
+
+    # ------------------------------------------------------------ açılış ve geçiş
+
+    async def enable(self) -> bool:
+        """Eşitlemeyi bu dizinde açar (yalnızca yerel): cihaz kimliği, ortak kök kimliği.
+        Parçalar yeniden yüklenmez. Zaten açıksa False."""
+        if self.index.sync_enabled:
+            return False
+        with self.index.transaction():
+            self.index.db.execute("UPDATE nodes SET uid=? WHERE id=?", (ROOT_UID, ROOT_ID))
+            self.index.db.execute("UPDATE nodes SET rev=0")
+            self.index.set_meta("sync_device", uuid.uuid4().hex)
+        return True
+
+    async def start(self) -> bool:
+        """Açılış sırası: geçiş, kanaldan alma, kasayı güncelleme, sonra yayımlama (bu sıra
+        önemli: eski kasası olan bilgisayar diğerinin yeni parolasını ezmesin), ilk anlık
+        görüntü. Eşitlemeye bu açılışta geçildiyse True."""
+        migrated = await self.enable()
+        await self.pull()
+        await self.refresh_vault()
+        await self.publish_vault()
+        if self.index.get_meta("sync_last_snapshot") is None:
+            await self.snapshot()
+        return migrated
+
+    # ------------------------------------------------------------ kasa
+
+    async def publish_vault(self) -> bool:
+        """Yerel vault.json kanaldakinden farklıysa (ilk geçiş, parola değişimi) yükleyip sabitler."""
+        if self.vault_path is None or not self.vault_path.exists():
+            return False
+        data = self.vault_path.read_bytes()
+        sha = hashlib.sha256(data).hexdigest()
+        if sha == self.index.get_meta("sync_vault_sha"):
+            return False
+        msg_id = await self._upload(data, VAULT_EXT)
+        await self.backend.pin(msg_id)
+        self.index.set_meta("sync_vault_sha", sha)
+        self.index.set_meta("sync_vault_msg", str(msg_id))
+        return True
+
+    async def refresh_vault(self) -> bool:
+        """Başka bilgisayar parolayı değiştirip yeni kasayı sabitlediyse yerel kopyayı günceller.
+        Yalnızca aynı kasaysa (kurtarma anahtarıyla sarılmış ana anahtar aynı) kabul edilir."""
+        if self.vault_path is None or not self.vault_path.exists():
+            return False
+        doc = await self.backend.pinned()
+        if doc is None or not doc.name.endswith(VAULT_EXT) \
+                or str(doc.msg_id) == self.index.get_meta("sync_vault_msg"):
+            return False
+        data = await self.backend.download(doc.msg_id)
+        try:
+            remote = json.loads(data)
+            local = json.loads(self.vault_path.read_bytes())
+            same = remote.get("master_by_recovery") == local.get("master_by_recovery")
+        except (ValueError, AttributeError):
+            same = False
+        self.index.set_meta("sync_vault_msg", str(doc.msg_id))
+        if not same:
+            self.say("Uyarı: kanalda sabitlenmiş kasa bu kurulumun kasası değil; dokunulmadı.")
+            return False
+        tmp = self.vault_path.with_suffix(".tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, self.vault_path)
+        self.index.set_meta("sync_vault_sha", hashlib.sha256(data).hexdigest())
+        self.say("Kasa diğer bilgisayardan güncellendi (parola değişmiş olabilir).")
+        return True
 
     # ------------------------------------------------------------ gönderme
 
@@ -196,6 +268,7 @@ class Sync:
             db.executemany("INSERT OR IGNORE INTO sync_seen(op_id, pos, ts) VALUES (?,?,?)",
                            [tuple(s) for s in payload["seen"]])
             self.index.set_meta("sync_last_msg", str(payload["upto"]))
+            self.index.set_meta("sync_last_snapshot", str(doc.msg_id))
         await self.pull()
 
     # ------------------------------------------------------------ yardımcı

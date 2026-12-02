@@ -8,11 +8,12 @@ import sys
 from pathlib import Path
 
 from . import crypto
-from .backends.base import Backend
+from .backends.base import Backend, BackendError
 from .backends.local import LocalBackend
 from .config import Config, Paths, load_config
 from .core import Disk
 from .index import Index
+from .sync.engine import Sync, SyncError
 
 _AAD_SESSION = b"tgdisk/session"
 
@@ -118,15 +119,17 @@ class InstanceLock:
 
 class App:
     def __init__(self, paths: Paths, cfg: Config, master: bytes, index: Index,
-                 backend: Backend, disk: Disk, lock: InstanceLock):
+                 backend: Backend, disk: Disk, lock: InstanceLock, sync: Sync):
         self.paths, self.cfg, self.master = paths, cfg, master
         self.index, self.backend, self.disk = index, backend, disk
+        self.sync = sync
+        self.sync_warning: str | None = None   # açılışta eşitleme yapılamadıysa nedeni
         self._lock = lock
 
     @classmethod
     async def open(cls, paths: Paths, password: str | None = None,
                    recovery_key: str | None = None, connect: bool = True,
-                   master: bytes | None = None) -> "App":
+                   master: bytes | None = None, say=print) -> "App":
         cfg = load_config(paths)
         vault = read_vault(paths)
         if master is not None:
@@ -145,10 +148,17 @@ class App:
             index = Index(paths.index)
             backend = make_backend(paths, cfg, master)
             disk = Disk(index, backend, master, paths.tmp, cfg.blocks_per_part)
-            app = cls(paths, cfg, master, index, backend, disk, lock)
+            sync = Sync(index, backend, master, paths.tmp, say=say, vault_path=paths.vault)
+            app = cls(paths, cfg, master, index, backend, disk, lock, sync)
             if connect:
                 await backend.connect()
                 await disk.recover_interrupted()
+                try:
+                    await sync.start()
+                except (SyncError, BackendError, crypto.CryptoError) as e:
+                    # Eşitleme koparsa disk yerel dizinle çalışmaya devam eder
+                    app.sync_warning = str(e)
+                    say(f"Uyarı: diğer bilgisayarlarla eşitlenemedi ({e}); daha sonra yeniden denenecek.")
             return app
         except BaseException:
             if index is not None:
@@ -158,6 +168,11 @@ class App:
 
     async def close(self) -> None:
         try:
+            if self.index.sync_enabled and self.index.unsent_count():
+                try:
+                    await self.sync.push()
+                except Exception:  # noqa: BLE001 - gönderilemeyenler kutuda kalır, sonra gider
+                    pass
             await self.backend.close()
         finally:
             self.index.close()
