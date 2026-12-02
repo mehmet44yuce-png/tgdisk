@@ -7,6 +7,7 @@ tam sayı kimliğiyle (msg_id) anılır. Telegram'da bu gerçek mesaj kimliğidi
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator, Callable
 
@@ -15,6 +16,14 @@ ProgressFn = Callable[[int, int], None]  # (gönderilen, toplam)
 
 class BackendError(Exception):
     pass
+
+
+@dataclass
+class ChannelDoc:
+    """Kanaldaki bir belge: mesaj kimliği, (anlamsız) belge adı, bayt boyutu."""
+    msg_id: int
+    name: str
+    size: int
 
 
 class Backend(ABC):
@@ -40,6 +49,30 @@ class Backend(ABC):
     @abstractmethod
     async def size(self, msg_id: int) -> int | None:
         """Belge boyutu; mesaj yoksa None."""
+
+    # ------------------------------------------------ eşitleme için kanal belgeleri
+
+    async def list_after(self, after_id: int) -> list[ChannelDoc]:
+        """after_id'den sonraki belgeler, eskiden yeniye."""
+        raise NotImplementedError
+
+    async def latest_doc(self, suffix: str) -> ChannelDoc | None:
+        """Adı suffix ile biten en yeni belge."""
+        raise NotImplementedError
+
+    async def download(self, msg_id: int) -> bytes:
+        """Belgenin tamamı (küçük belgeler için)."""
+        size = await self.size(msg_id)
+        if size is None:
+            raise BackendError(f"Mesaj yok: {msg_id}")
+        return await self.read(msg_id, 0, size) if size else b""
+
+    async def pin(self, msg_id: int) -> None:
+        raise NotImplementedError
+
+    async def pinned(self) -> ChannelDoc | None:
+        """Son sabitlenen belge."""
+        raise NotImplementedError
 
     async def iter_messages(self) -> AsyncIterator[int]:
         """Kanaldaki tüm parça mesajlarının kimlikleri (kurtarma için)."""

@@ -19,7 +19,7 @@ from telethon import TelegramClient, errors, utils
 from telethon.sessions import StringSession
 from telethon.tl import functions, types
 
-from .base import Backend, BackendError, ProgressFn
+from .base import Backend, BackendError, ChannelDoc, ProgressFn
 
 CHUNK = 512 * 1024  # Telegram indirme isteği: 4 KiB katı, 1 MiB'ı bölen; 512 KiB en büyüğü
 
@@ -176,3 +176,43 @@ class TelegramBackend(Backend):
         async for m in self.client.iter_messages(self.peer):
             if getattr(m, "document", None):
                 yield m.id
+
+    # ------------------------------------------------------------ kanal belgeleri
+
+    @staticmethod
+    def _doc(m) -> ChannelDoc | None:
+        if m is None or not getattr(m, "document", None) or m.file is None:
+            return None
+        return ChannelDoc(m.id, m.file.name or "", m.file.size or 0)
+
+    async def list_after(self, after_id: int) -> list[ChannelDoc]:
+        out: list[ChannelDoc] = []
+        async for m in self.client.iter_messages(self.peer, min_id=after_id, reverse=True):
+            d = self._doc(m)
+            if d is not None:
+                out.append(d)
+        return out
+
+    async def latest_doc(self, suffix: str) -> ChannelDoc | None:
+        async for m in self.client.iter_messages(self.peer):
+            d = self._doc(m)
+            if d is not None and d.name.endswith(suffix):
+                return d
+        return None
+
+    async def pin(self, msg_id: int) -> None:
+        await self.client.pin_message(self.peer, msg_id, notify=False)
+
+    async def pinned(self) -> ChannelDoc | None:
+        m = await self.client.get_messages(self.peer, ids=types.InputMessagePinned())
+        return self._doc(m)
+
+    async def owned_channels(self) -> list[tuple[int, int, str]]:
+        """Bu hesabın sahibi olduğu yayın kanalları: (id, access_hash, başlık)."""
+        out = []
+        async for d in self.client.iter_dialogs():
+            ent = d.entity
+            if (d.is_channel and getattr(ent, "broadcast", False)
+                    and getattr(ent, "creator", False)):
+                out.append((ent.id, ent.access_hash, d.name or ""))
+        return out
