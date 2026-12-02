@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import sys
@@ -16,6 +17,7 @@ from .index import Index
 from .sync.engine import Sync
 
 _AAD_SESSION = b"tgdisk/session"
+SYNC_START_TIMEOUT = 60.0     # açılışta eşitlemeye ayrılan en uzun süre (sn)
 
 
 class AppError(Exception):
@@ -154,7 +156,13 @@ class App:
                 await backend.connect()
                 await disk.recover_interrupted()
                 try:
-                    await sync.start()
+                    # Telegram cezası (flood wait) saatler sürebilir: açılış onu beklemez,
+                    # eksik kalan kısım sürücü açıkken arka plan döngüsünde tamamlanır
+                    await asyncio.wait_for(sync.start(), SYNC_START_TIMEOUT)
+                except asyncio.TimeoutError:
+                    app.sync_warning = "eşitleme açılışta bitmedi, arka planda sürecek"
+                    say("Uyarı: diğer bilgisayarlarla eşitleme açılışta bitmedi "
+                        "(Telegram bekletiyor olabilir); arka planda sürecek.")
                 except Exception as e:  # noqa: BLE001 - Telethon bağlantı hataları da dahil
                     # Eşitleme koparsa disk yerel dizinle çalışmaya devam eder
                     app.sync_warning = why = str(e) or type(e).__name__

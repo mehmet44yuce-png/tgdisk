@@ -77,6 +77,28 @@ async def test_open_survives_unexpected_sync_error(tmp_path, monkeypatch):
         await app.close()
 
 
+async def test_open_does_not_wait_hours_for_telegram(tmp_path, monkeypatch):
+    """Telegram cezası (flood wait) açılıştaki eşitlemeyi saatlerce bekletirse T: yine açılır."""
+    from tgdisk import app as app_mod
+    from tgdisk.sync.engine import Sync
+    store = tmp_path / "kanal"
+    vault, master, _r = crypto.create_vault("p")
+    paths = Paths(tmp_path / "a")
+    write_vault(paths, vault)
+    save_config(paths, Config(backend="local", local_store=str(store), blocks_per_part=4))
+
+    async def stuck(self):
+        await asyncio.sleep(3600)
+
+    monkeypatch.setattr(Sync, "start", stuck)
+    monkeypatch.setattr(app_mod, "SYNC_START_TIMEOUT", 0.2)
+    app = await asyncio.wait_for(App.open(paths, master=master, say=lambda m: None), 5)
+    try:
+        assert app.sync_warning
+    finally:
+        await app.close()
+
+
 # ---------------------------------------------- 3: çöpteki klasörde aynı adlı iki dosya
 
 async def test_same_name_inside_trashed_folder_restores_on_both(pcs, tmp_path):
