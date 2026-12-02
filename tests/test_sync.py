@@ -1,0 +1,155 @@
+"""İki "bilgisayar" aynı kanal üzerinde: gönderme, alma, yakınsama."""
+
+import hashlib
+
+import pytest
+
+from tgdisk.backends.base import BackendError
+from tgdisk.sync.ops import decode_journal
+from sync_helpers import converge, dump, live_paths, make_pc, trashed_paths
+
+
+@pytest.fixture
+def pcs(tmp_path, master):
+    store = tmp_path / "kanal"
+    a = make_pc(tmp_path, "a", store, master)
+    b = make_pc(tmp_path, "b", store, master)
+    yield a, b
+    a.index.close()
+    b.index.close()
+
+
+async def _put(pc, tmp_path, remote: str, data: bytes):
+    src = tmp_path / f"src-{pc.name}"
+    src.write_bytes(data)
+    return await pc.disk.put(src, remote)
+
+
+async def test_different_files_converge(pcs, tmp_path):
+    a, b = pcs
+    await a.disk.mkdir("/Belgeler")
+    await _put(a, tmp_path, "/Belgeler/a.txt", b"A" * 5_000_000)
+    await _put(b, tmp_path, "/b.txt", b"bee")
+    await converge(a, b)
+    assert dump(a.index) == dump(b.index)
+    assert live_paths(b.index) == {"/Belgeler", "/Belgeler/a.txt", "/b.txt"}
+    node = b.disk.stat("/Belgeler/a.txt")                     # diğerinin parçalarını okuyabilir
+    assert await b.disk.read(node, 4_999_990, 100) == b"A" * 10
+
+
+async def test_same_name_both_sides_same_winner(pcs, tmp_path):
+    a, b = pcs
+    await _put(a, tmp_path, "/x.txt", b"A versiyonu")
+    await _put(b, tmp_path, "/x.txt", b"B versiyonu")
+    await a.sync.push()
+    await b.sync.push()                                        # kanalda B sonra
+    await converge(a, b)
+    assert dump(a.index) == dump(b.index)
+    sha_b = hashlib.sha256(b"B versiyonu").hexdigest()
+    sha_a = hashlib.sha256(b"A versiyonu").hexdigest()
+    assert a.disk.stat("/x.txt").sha256 == sha_b
+    assert {(p, h) for p, _d, _s, h, t in dump(a.index) if t} == {("/x.txt", sha_a)}
+
+
+async def test_local_pending_vs_remote_place(pcs, tmp_path):
+    a, b = pcs
+    await _put(a, tmp_path, "/x", b"1")
+    await converge(a, b)
+    await a.disk.mv("/x", "/y")                                # A: gönderilmedi
+    await b.disk.rm("/x")                                      # B: çöpe
+    await b.sync.push()
+    await a.sync.pull()
+    assert live_paths(a.index) == {"/y"}                       # bekleyen yerel değişiklik ezilmez
+    await a.sync.push()                                        # kanalda A'nınki sonra: kazanır
+    await converge(a, b)
+    assert dump(a.index) == dump(b.index)
+    assert live_paths(b.index) == {"/y"}
+
+
+async def test_trash_folder_vs_add_inside(pcs, tmp_path):
+    a, b = pcs
+    k = await a.disk.mkdir("/K")
+    await converge(a, b)
+    await a.disk.rm("/K", recursive=True)
+    await _put(b, tmp_path, "/K/yeni.txt", b"icerik")
+    await b.sync.push()
+    await a.sync.push()
+    await converge(a, b)
+    assert dump(a.index) == dump(b.index)
+    assert trashed_paths(a.index) == {"/K", "/K/yeni.txt"}     # kaybolmadı, klasörle çöpte
+    await a.disk.restore(a.index.node_by_uid(k.uid).id)
+    await converge(a, b)
+    assert live_paths(b.index) == {"/K", "/K/yeni.txt"}
+    assert dump(a.index) == dump(b.index)
+
+
+async def test_duplicate_journal_after_crash(pcs, tmp_path, monkeypatch):
+    a, b = pcs
+    await _put(a, tmp_path, "/x", b"1")
+    await converge(a, b)
+    await a.disk.mv("/x", "/y")
+    real = a.index.mark_sent
+    calls = {"n": 0}
+
+    def crash_once(items):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("çöktü")
+        return real(items)
+
+    monkeypatch.setattr(a.index, "mark_sent", crash_once)
+    with pytest.raises(RuntimeError):
+        await a.sync.push()                                    # belge gitti, işaretlenemedi
+    await b.sync.pull()
+    assert live_paths(b.index) == {"/y"}
+    await b.disk.mv("/y", "/z")
+    await b.sync.push()
+    assert await a.sync.push() == 1                            # aynı op ikinci kez gider
+    await converge(a, b)
+    assert live_paths(a.index) == {"/z"}
+    assert dump(a.index) == dump(b.index)
+
+
+async def test_push_failure_keeps_ops(pcs, monkeypatch):
+    a, b = pcs
+    real = a.backend.upload
+    calls = {"n": 0}
+
+    async def fail_once(*args, **kw):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise BackendError("ağ yok")
+        return await real(*args, **kw)
+
+    monkeypatch.setattr(a.backend, "upload", fail_once)
+    await a.disk.mkdir("/k")
+    with pytest.raises(BackendError):
+        await a.sync.push()
+    assert a.index.unsent_count() == 1
+    assert await a.sync.push() == 1
+    await b.sync.pull()
+    assert live_paths(b.index) == {"/k"}
+
+
+async def test_undecryptable_doc_is_skipped(pcs, tmp_path):
+    a, b = pcs
+    junk = tmp_path / "junk"
+    junk.write_bytes(b"\x00" * 64)
+    await a.backend.upload(junk, "0123456789abcdef.dat")
+    await a.disk.mkdir("/k")
+    await a.sync.push()
+    assert await b.sync.pull() == 1
+    assert live_paths(b.index) == {"/k"}
+    assert any("atlandı" in m for m in b.said)
+
+
+async def test_journal_has_no_plaintext_names(pcs, tmp_path, master):
+    a, _b = pcs
+    await _put(a, tmp_path, "/gizli-ad-123.txt", b"x")
+    await a.sync.push()
+    doc = await a.backend.latest_doc(".dat")
+    raw = await a.backend.download(doc.msg_id)
+    assert b"gizli-ad-123" not in raw
+    assert "gizli" not in doc.name
+    # Pozitif kontrol: aynı baytlar çözülünce ad orada (doğru belgeye bakıyoruz)
+    assert decode_journal(master, raw)["ops"][0]["name"] == "gizli-ad-123.txt"

@@ -7,9 +7,13 @@ Op'lar düğümleri `uid` ile anar. `place` bir düğümün tam yerleşimini ta�
 from __future__ import annotations
 
 import base64
+import json
 import time
 import uuid
+import zlib
 from typing import TYPE_CHECKING
+
+from .. import crypto
 
 if TYPE_CHECKING:
     from ..index import Node, Part
@@ -49,3 +53,42 @@ def make_place(dev: str, node: "Node", parent_uid: str) -> dict:
 
 def make_purge(dev: str, uids: list[str]) -> dict:
     return {**_base("purge", dev), "uids": list(uids)}
+
+
+# ------------------------------------------------------------------ belgeler
+
+AAD_JOURNAL = b"tgdisk/journal"
+AAD_SNAPSHOT = b"tgdisk/snapshot"
+
+
+def _seal(master: bytes, payload: dict, aad: bytes) -> bytes:
+    data = zlib.compress(json.dumps(payload, ensure_ascii=False).encode("utf-8"), 6)
+    return crypto.seal(master, data, aad)
+
+
+def _open(master: bytes, blob: bytes, aad: bytes) -> dict:
+    """Bozuk / başka anahtarla şifrelenmiş belge: crypto.CryptoError."""
+    data = crypto.open_sealed(master, blob, aad)
+    try:
+        payload = json.loads(zlib.decompress(data).decode("utf-8"))
+    except (zlib.error, ValueError) as e:
+        raise crypto.CryptoError("Eşitleme belgesi okunamadı") from e
+    if not isinstance(payload, dict) or payload.get("v") != 1:
+        raise crypto.CryptoError("Eşitleme belgesinin sürümü tanınmıyor")
+    return payload
+
+
+def encode_journal(master: bytes, dev: str, ops: list[dict]) -> bytes:
+    return _seal(master, {"v": 1, "dev": dev, "ops": ops}, AAD_JOURNAL)
+
+
+def decode_journal(master: bytes, blob: bytes) -> dict:
+    return _open(master, blob, AAD_JOURNAL)
+
+
+def encode_snapshot(master: bytes, payload: dict) -> bytes:
+    return _seal(master, {**payload, "v": 1}, AAD_SNAPSHOT)
+
+
+def decode_snapshot(master: bytes, blob: bytes) -> dict:
+    return _open(master, blob, AAD_SNAPSHOT)

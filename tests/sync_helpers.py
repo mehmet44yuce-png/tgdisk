@@ -6,8 +6,50 @@ import base64
 import os
 import time
 import uuid
+from dataclasses import dataclass
+from pathlib import Path
 
+from tgdisk.backends.local import LocalBackend
+from tgdisk.core import Disk
 from tgdisk.index import Index
+from tgdisk.sync.engine import Sync
+
+
+@dataclass
+class PC:
+    """Testte bir "bilgisayar": kendi dizini, aynı kanal (ortak yerel depo)."""
+    name: str
+    index: Index
+    backend: LocalBackend
+    disk: Disk
+    sync: Sync
+    said: list
+
+
+def make_pc(tmp_path: Path, name: str, store: Path, master: bytes, enable: bool = True) -> PC:
+    home = tmp_path / name
+    home.mkdir(parents=True, exist_ok=True)
+    index = Index(home / "index.db")
+    if enable:
+        index.set_meta("sync_device", f"dev-{name}")
+    backend = LocalBackend(store)
+    disk = Disk(index, backend, master, home / "tmp", blocks_per_part=4)
+    said: list = []
+    sync = Sync(index, backend, master, home / "tmp", say=said.append)
+    return PC(name, index, backend, disk, sync, said)
+
+
+async def converge(*pcs: PC, rounds: int = 5) -> None:
+    """Herkes gönderir, herkes alır; değişiklik kalmayana dek."""
+    for _ in range(rounds):
+        changed = 0
+        for pc in pcs:
+            changed += await pc.sync.push()
+        for pc in pcs:
+            changed += await pc.sync.pull()
+        if not changed:
+            return
+    raise AssertionError("eşitleme yakınsamadı")
 
 
 def dump(index: Index) -> set[tuple]:
