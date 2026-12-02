@@ -337,6 +337,14 @@ async def cmd_status(args, paths: Paths) -> None:
     n = st.get("pending", 0)
     print(f"Telegram'a gönderilmeyi bekleyen dosya: {n}" if n
           else "Bekleyen yükleme yok, her şey Telegram'da.")
+    if "sync_unsent" in st:                      # eşitleme açık
+        last = st.get("sync_last")
+        print(f"Son eşitleme: {datetime.fromtimestamp(last):%H:%M}" if last
+              else "Henüz eşitlenmedi.")
+        if st.get("sync_unsent"):
+            print(f"Diğer bilgisayarlara gönderilmeyi bekleyen değişiklik: {st['sync_unsent']}")
+        if st.get("sync_error"):
+            print(f"Eşitleme sorunu: {st['sync_error']} (kendiliğinden yeniden denenecek)")
 
 
 async def cmd_stop(args, paths: Paths) -> None:

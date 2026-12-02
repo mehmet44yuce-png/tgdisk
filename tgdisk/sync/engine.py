@@ -6,7 +6,9 @@ Kanaldaki belge türleri uzantıdan anlaşılır (adlar rastgele):
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -14,8 +16,9 @@ import secrets
 import time
 import uuid
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 
+from . import ops
 from .. import crypto
 from ..backends.base import Backend
 from ..index import ROOT_ID, Index
@@ -270,6 +273,59 @@ class Sync:
             self.index.set_meta("sync_last_msg", str(payload["upto"]))
             self.index.set_meta("sync_last_snapshot", str(doc.msg_id))
         await self.pull()
+
+    # ------------------------------------------------------------ arka plan
+
+    async def run_forever(self, stop: asyncio.Event,
+                          flush_orphans: Callable[[], Awaitable[None]] | None = None) -> None:
+        """Sürücü açıkken: değişiklikleri biriktirip gönderir, kanalı yoklar, gerekince anlık
+        görüntü alır, zamanı gelen parçaları siler. Hata sürücüyü durdurmaz; bekleme süresi
+        büyüyerek yeniden denenir. stop kurulunca son bir kez gönderip döner."""
+        next_pull = 0.0
+        next_flush = time.monotonic() + ops.FLUSH_EVERY
+        backoff = 0.0
+        retry_at = 0.0
+        while not stop.is_set():
+            now = time.monotonic()
+            if now >= retry_at:
+                try:
+                    if self._push_due():
+                        await self.push()
+                    if now >= next_pull:
+                        await self.pull()
+                        await self.refresh_vault()
+                        await self.publish_vault()
+                        if self.index.get_meta("sync_last_snapshot") is None:
+                            await self.snapshot()      # açılışta ağ yoksa geçiş burada biter
+                        self.last_ok = time.time()
+                        next_pull = now + ops.PULL_INTERVAL
+                    await self.snapshot_if_due()
+                    if flush_orphans is not None and now >= next_flush:
+                        await flush_orphans()
+                        next_flush = now + ops.FLUSH_EVERY
+                    self.last_error, backoff = None, 0.0
+                except Exception as e:  # noqa: BLE001 - ağ, Telegram, bozuk veri: sonra yeniden
+                    self.last_error = str(e) or type(e).__name__
+                    backoff = min(ops.BACKOFF_MAX, backoff * 2 if backoff else ops.BACKOFF_MIN)
+                    retry_at = time.monotonic() + backoff
+                    self.say(f"Eşitleme hatası: {self.last_error} "
+                             f"({int(backoff)} sn sonra yeniden denenecek)")
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(stop.wait(), ops.TICK)
+        try:
+            await self.push()
+        except Exception as e:  # noqa: BLE001
+            self.say(f"Kapanışta değişiklikler gönderilemedi ({e}); sonraki açılışta gidecek.")
+
+    def _push_due(self) -> bool:
+        r = self.index.db.execute("SELECT MIN(created) AS c, COUNT(*) AS n FROM sync_outbox").fetchone()
+        if not r["n"]:
+            return False
+        return r["n"] >= 500 or time.time() - r["c"] >= ops.PUSH_DEBOUNCE
+
+    def status(self) -> dict:
+        return {"sync_last": self.last_ok, "sync_unsent": self.index.unsent_count(),
+                "sync_waiting": pending_count(self.index), "sync_error": self.last_error}
 
     # ------------------------------------------------------------ yardımcı
 

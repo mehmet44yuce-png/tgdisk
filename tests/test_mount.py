@@ -29,6 +29,39 @@ def test_stale_status_file_is_reported_closed(tmp_path, capsys):
     assert "kapalı" in capsys.readouterr().out
 
 
+def test_status_prints_sync_lines(tmp_path, capsys, monkeypatch):
+    import json
+    import time
+    (tmp_path / "mount.status.json").write_text(json.dumps(
+        {"drive": "T:", "pending": 0, "sync_last": time.time(), "sync_unsent": 2,
+         "sync_waiting": 0, "sync_error": None}))
+    monkeypatch.setattr(cli, "_is_running", lambda paths: True)
+    cli.main(["--home", str(tmp_path), "status"])
+    out = capsys.readouterr().out
+    assert "T: sürücüsü açık" in out
+    assert "Son eşitleme:" in out
+    assert "gönderilmeyi bekleyen değişiklik: 2" in out
+
+
+def test_status_prints_sync_error(tmp_path, capsys, monkeypatch):
+    import json
+    (tmp_path / "mount.status.json").write_text(json.dumps(
+        {"drive": "T:", "pending": 0, "sync_last": None, "sync_unsent": 0,
+         "sync_waiting": 0, "sync_error": "ağ yok"}))
+    monkeypatch.setattr(cli, "_is_running", lambda paths: True)
+    cli.main(["--home", str(tmp_path), "status"])
+    out = capsys.readouterr().out
+    assert "Henüz eşitlenmedi" in out
+    assert "Eşitleme sorunu: ağ yok" in out
+
+
+def test_write_status_includes_extra(tmp_path):
+    from tgdisk.mount import _write_status
+    _write_status(tmp_path, "T:", 1, {"sync_unsent": 3})
+    st = read_status(tmp_path)
+    assert st["pending"] == 1 and st["sync_unsent"] == 3
+
+
 def test_rclone_args_core_flags(tmp_path):
     args = rclone_args("C:/x/rclone.exe", drive="T:", cache_dir=tmp_path / "cache",
                        cache_size="20G", rc_port=5555, log_file=tmp_path / "r.log")

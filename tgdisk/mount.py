@@ -117,10 +117,11 @@ def read_status(home: Path) -> dict | None:
         return None
 
 
-def _write_status(home: Path, drive: str, pending: int) -> None:
+def _write_status(home: Path, drive: str, pending: int, extra: dict | None = None) -> None:
+    """Durum dosyası (`tgdisk status` okur). extra: eşitleme durumu (Sync.status())."""
+    data = {"drive": drive, "pending": pending, "updated": time.time(), **(extra or {})}
     tmp = status_file(home).with_suffix(".tmp")
-    tmp.write_text(json.dumps({"drive": drive, "pending": pending, "updated": time.time()}),
-                   encoding="utf-8")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
     os.replace(tmp, status_file(home))
 
 
@@ -254,22 +255,32 @@ async def run_mount(app: App, say=print, interactive: bool = True) -> None:
     stop_file(home).unlink(missing_ok=True)       # eski bir durdurma isteği kalmasın
     rc = httpx.AsyncClient(base_url=f"http://127.0.0.1:{rc_port}", auth=(rc_user, rc_pass),
                            timeout=10)
+    sync_stop = asyncio.Event()
+    sync_task = None
     try:
         await _wait_drive(proc, drive, log_file)
-        _write_status(home, drive, 0)
+        _write_status(home, drive, 0, app.sync.status())
+        if app.index.sync_enabled:
+            # Diğer bilgisayarlarla eşitleme: aynı döngüde, sürücüyü durdurmadan
+            sync_task = asyncio.create_task(
+                app.sync.run_forever(sync_stop, app.disk.flush_orphans))
         if interactive:
             say(f"\n{drive} sürücüsü hazır. Dosya Gezgini'nde açabilirsiniz.")
             say("Kapatmak için bu pencerede Ctrl+C'ye basın (pencereyi kapatmayın).\n")
         else:
             say(f"{drive} sürücüsü hazır.")
         try:
-            await _watch(proc, rc, say, home, drive)
+            await _watch(proc, rc, say, home, drive, app.sync.status)
         except asyncio.CancelledError:
             pass
-        await _drain(proc, rc, say, home, drive)
+        await _drain(proc, rc, say, home, drive, app.sync.status)
     finally:
         say("Sürücü kapatılıyor...")
         await _stop_rclone(proc, rc)
+        if sync_task is not None:
+            sync_stop.set()            # yüklemeler bitti: son değişiklikler de gitsin
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.wait_for(sync_task, 30)
         await rc.aclose()
         server.should_exit = True
         with contextlib.suppress(Exception, asyncio.CancelledError):
@@ -299,7 +310,7 @@ async def _stats(rc: httpx.AsyncClient) -> dict | None:
 
 
 async def _watch(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
-                 drive: str) -> None:
+                 drive: str, sync_status=lambda: {}) -> None:
     """Sürücü açıkken: bekleyen yüklemeleri gösterir; `tgdisk stop` isteği gelince döner."""
     last = 0
     while proc.poll() is None:
@@ -314,13 +325,13 @@ async def _watch(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
                 say(f"  Telegram'a gönderilmeyi bekleyen dosya: {n}" if n
                     else "  Bekleyen yükleme yok, her şey Telegram'da.")
                 last = n
-                _write_status(home, drive, n)
+        _write_status(home, drive, last, sync_status())
         await asyncio.sleep(2)
     raise MountError("rclone beklenmedik şekilde kapandı; ayrıntı: rclone.log")
 
 
 async def _drain(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
-                 drive: str) -> None:
+                 drive: str, sync_status=lambda: {}) -> None:
     """Bekleyen yüklemeler bitene kadar bekler. Ctrl+C ya da ikinci `tgdisk stop` vazgeçirir."""
     told = False
     try:
@@ -329,7 +340,7 @@ async def _drain(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
                 return
             st = await _stats(rc)
             n = pending_uploads(st) if st else 0
-            _write_status(home, drive, n)
+            _write_status(home, drive, n, sync_status())
             if n == 0:
                 return
             if not told:

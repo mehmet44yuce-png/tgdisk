@@ -218,6 +218,86 @@ async def test_snapshot_replay_overlap_is_harmless(pcs, tmp_path, master):
     c.index.close()
 
 
+@pytest.fixture
+def fast_loop(monkeypatch):
+    from tgdisk.sync import ops
+    monkeypatch.setattr(ops, "PUSH_DEBOUNCE", 0.05)
+    monkeypatch.setattr(ops, "PULL_INTERVAL", 0.05)
+    monkeypatch.setattr(ops, "TICK", 0.02)
+    monkeypatch.setattr(ops, "BACKOFF_MIN", 0.05)
+    monkeypatch.setattr(ops, "BACKOFF_MAX", 0.1)
+
+
+async def _until(cond, timeout=5.0):
+    import asyncio
+    t = 0.0
+    while not cond():
+        await asyncio.sleep(0.02)
+        t += 0.02
+        if t > timeout:
+            raise AssertionError("koşul zamanında sağlanmadı")
+
+
+async def test_run_forever_pushes_and_pulls(pcs, tmp_path, fast_loop):
+    import asyncio
+    a, b = pcs
+    stop = asyncio.Event()
+    flushed = []
+
+    async def flush():
+        flushed.append(1)
+    tasks = [asyncio.create_task(a.sync.run_forever(stop, flush)),
+             asyncio.create_task(b.sync.run_forever(stop))]
+    await _put(a, tmp_path, "/canli.txt", b"merhaba")
+    await _until(lambda: "/canli.txt" in live_paths(b.index))
+    await b.disk.mkdir("/geri")
+    await _until(lambda: "/geri" in live_paths(a.index))
+    assert a.sync.status()["sync_last"] is not None
+    stop.set()
+    await asyncio.wait_for(asyncio.gather(*tasks), 5)
+    st = a.sync.status()
+    assert st["sync_unsent"] == 0 and st["sync_waiting"] == 0 and st["sync_error"] is None
+
+
+async def test_run_forever_final_push_on_stop(pcs, monkeypatch):
+    import asyncio
+    from tgdisk.sync import ops
+    monkeypatch.setattr(ops, "PUSH_DEBOUNCE", 3600)             # normalde göndermezdi
+    monkeypatch.setattr(ops, "TICK", 0.02)
+    a, b = pcs
+    stop = asyncio.Event()
+    task = asyncio.create_task(a.sync.run_forever(stop))
+    await a.disk.mkdir("/son")
+    await asyncio.sleep(0.1)
+    stop.set()
+    await asyncio.wait_for(task, 5)
+    assert a.index.unsent_count() == 0
+    await b.sync.pull()
+    assert live_paths(b.index) == {"/son"}
+
+
+async def test_run_forever_survives_errors(pcs, fast_loop, monkeypatch):
+    import asyncio
+    a, b = pcs
+    real = a.backend.list_after
+    calls = {"n": 0}
+
+    async def flaky(after_id):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise BackendError("ağ yok")
+        return await real(after_id)
+
+    monkeypatch.setattr(a.backend, "list_after", flaky)
+    stop = asyncio.Event()
+    task = asyncio.create_task(a.sync.run_forever(stop))
+    await _until(lambda: a.sync.status()["sync_error"] is not None)
+    assert "ağ yok" in a.sync.status()["sync_error"]
+    await _until(lambda: calls["n"] > 2 and a.sync.status()["sync_error"] is None)
+    stop.set()
+    await asyncio.wait_for(task, 5)
+
+
 async def test_journal_has_no_plaintext_names(pcs, tmp_path, master):
     a, _b = pcs
     await _put(a, tmp_path, "/gizli-ad-123.txt", b"x")
