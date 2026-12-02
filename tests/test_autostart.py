@@ -109,6 +109,49 @@ def test_enable_refreshes_own_entry(tmp_path, monkeypatch):
     assert reg["writes"] == 2
 
 
+def test_autostart_off_only_ours_leaves_foreign_entry(tmp_path, monkeypatch, capsys):
+    reg = _fake_registry(monkeypatch, r'wscript.exe //B //Nologo "C:\baska\tgdisk-mount.vbs"')
+    deleted = []
+    monkeypatch.setattr(autostart, "_delete_run", lambda: deleted.append(1))
+    cli.main(["--home", str(tmp_path), "autostart", "off", "--only-ours"])
+    assert deleted == [] and reg["value"].endswith('tgdisk-mount.vbs"')
+    assert "dokunulmadı" in capsys.readouterr().out
+    cli.main(["--home", str(tmp_path), "autostart", "off"])          # açık istek: siler
+    assert deleted == [1]
+
+
+def test_autostart_off_only_ours_removes_own_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(autostart.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(autostart.sys, "executable", r"C:\P\TgDisk\tgdisk.exe")
+    _fake_registry(monkeypatch, None)
+    autostart.enable_autostart(Paths(tmp_path), start_now=False)
+    deleted = []
+    monkeypatch.setattr(autostart, "_delete_run", lambda: deleted.append(1))
+    assert autostart.disable_autostart(Paths(tmp_path), only_ours=True) is True
+    assert deleted == [1] and not (tmp_path / "tgdisk-mount.vbs").exists()
+
+
+def test_stop_only_ours_leaves_foreign_drive(tmp_path, monkeypatch, capsys):
+    """Kaldırıcı/güncelleme, başka kurulumun (geliştirme) açtığı sürücüyü kapatmaz: çıkış 4."""
+    _fake_registry(monkeypatch, r'wscript.exe //B //Nologo "C:\baska\tgdisk-mount.vbs"')
+    (tmp_path / "mount.status.json").write_text('{"drive": "T:", "pending": 0}')
+    monkeypatch.setattr(cli, "_is_running", lambda paths: True)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--home", str(tmp_path), "stop", "--only-ours"])
+    assert e.value.code == 4
+    assert not (tmp_path / "mount.stop").exists()
+    assert "dokunulmadı" in capsys.readouterr().out
+
+
+def test_stop_only_ours_stops_own_drive(tmp_path, monkeypatch):
+    _fake_registry(monkeypatch, None)
+    (tmp_path / "mount.status.json").write_text('{"drive": "T:", "pending": 0}')
+    states = iter([True, True, False])
+    monkeypatch.setattr(cli, "_is_running", lambda paths: next(states))
+    cli.main(["--home", str(tmp_path), "stop", "--only-ours"])
+    assert (tmp_path / "mount.stop").exists()
+
+
 # ------------------------------------------------------------------ rclone yanında
 
 def test_find_rclone_next_to_frozen_exe(tmp_path, monkeypatch):

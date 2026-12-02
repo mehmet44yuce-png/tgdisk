@@ -465,6 +465,12 @@ async def cmd_stop(args, paths: Paths) -> None:
     if read_status(paths.home) is None or not _is_running(paths):
         print("Sürücü zaten kapalı.")
         return
+    if getattr(args, "only_ours", False):
+        from .autostart import is_ours
+        if sys.platform == "win32" and not is_ours(paths):
+            # Kaldırıcı/güncelleme: başka kurulumun (ör. geliştirme) açtığı sürücüyü kapatma
+            print("Açık sürücü başka bir TgDisk kurulumuna ait; dokunulmadı.")
+            sys.exit(4)
     stop_file(paths.home).touch()
     print("Durdurma isteği gönderildi; bekleyen yüklemeler bitince kapanacak...")
     last = None
@@ -495,8 +501,10 @@ def _say_autostart(state: str, started: bool = False) -> None:
 async def cmd_autostart(args, paths: Paths) -> None:
     from .autostart import disable_autostart, enable_autostart
     if args.state == "off":
-        disable_autostart(paths)
-        print("Otomatik başlatma kapatıldı. Açık sürücüyü kapatmak için: tgdisk stop")
+        if disable_autostart(paths, only_ours=getattr(args, "only_ours", False)):
+            print("Otomatik başlatma kapatıldı. Açık sürücüyü kapatmak için: tgdisk stop")
+        else:
+            print("Otomatik başlatma başka bir TgDisk kurulumuna ait; dokunulmadı.")
         return
     was_running = _is_running(paths)
     state = enable_autostart(paths, start_now=args.now, force=True)   # açık istek: değiştir
@@ -716,10 +724,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_status)
     sp.add_parser("start", help="sürücüyü pencere açmadan arka planda başlat"
                   ).set_defaults(fn=cmd_start)
-    sp.add_parser("stop", help="sürücüyü yüklemeler bitince kapat").set_defaults(fn=cmd_stop)
+    p = sp.add_parser("stop", help="sürücüyü yüklemeler bitince kapat")
+    p.add_argument("--only-ours", action="store_true",
+                   help="yalnız bu programın açılış kaydıysa kapat; değilse çıkış kodu 4")
+    p.set_defaults(fn=cmd_stop)
     p = sp.add_parser("autostart", help="Windows açılışında sürücüyü gizli başlat")
     p.add_argument("state", choices=["on", "off"])
     p.add_argument("--now", action="store_true", help="şimdi de başlat")
+    p.add_argument("--only-ours", action="store_true",
+                   help="off: yalnız bu programın kaydıysa sil (kaldırıcı için)")
     p.set_defaults(fn=cmd_autostart)
 
     p = sp.add_parser("ls", help="listele")

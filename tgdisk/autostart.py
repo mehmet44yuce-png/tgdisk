@@ -117,15 +117,24 @@ def enable_autostart(paths: Paths, start_now: bool, force: bool = False) -> str:
     return "on"
 
 
-def disable_autostart(paths: Paths) -> None:
-    _require_windows()
+def _delete_run() -> None:
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         try:
             winreg.DeleteValue(k, RUN_NAME)
         except FileNotFoundError:
             pass
+
+
+def disable_autostart(paths: Paths, only_ours: bool = False) -> bool:
+    """Açılış kaydını siler. only_ours: kayıt başka bir kurulumu gösteriyorsa dokunmaz
+    (kaldırıcı geliştirme kurulumunun kaydını silmesin). Silindiyse True."""
+    _require_windows()
+    if only_ours and not is_ours(paths):
+        return False
+    _delete_run()
     (paths.home / VBS_NAME).unlink(missing_ok=True)
+    return True
 
 
 def has_remembered_key(paths: Paths) -> bool:

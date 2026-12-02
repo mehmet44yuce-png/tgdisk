@@ -55,6 +55,51 @@ def test_spec_names():
     assert re.search(r"name=['\"]tgdisk['\"][^)]*console=True", spec, re.S)
 
 
+def _iss():
+    return (PKG / "tgdisk.iss").read_text(encoding="utf-8")
+
+
+def _section(text, name):
+    m = re.search(rf"^\[{name}\]\s*$(.*?)(?=^\[|\Z)", text, re.M | re.S)
+    return m.group(1) if m else ""
+
+
+def test_iss_per_user_turkish_no_dir_page():
+    iss = _iss()
+    assert re.search(r"^PrivilegesRequired=lowest\s*$", iss, re.M)
+    assert re.search(r"^DefaultDirName=\{localappdata\}\\Programs\\TgDisk\s*$", iss, re.M)
+    assert re.search(r"^DisableDirPage=yes\s*$", iss, re.M)
+    assert "compiler:Languages\\Turkish.isl" in iss
+    assert "OutputBaseFilename=TgDisk-Kurulum-{#AppVersion}" in iss
+
+
+def test_iss_never_shows_a_console_window():
+    iss = _iss()
+    for sec in ("Run", "UninstallRun"):
+        for line in _section(iss, sec).splitlines():
+            if "tgdisk.exe" in line:
+                assert "runhidden" in line, line
+    for call in re.findall(r"Exec\([^;]*tgdisk\.exe[^;]*;", iss, re.S):
+        assert "SW_HIDE" in call and "SW_SHOW" not in call, call
+
+
+def test_iss_uninstall_keeps_foreign_autostart_and_data():
+    iss = _iss()
+    un = _section(iss, "UninstallRun")
+    assert "autostart off --only-ours" in un
+    assert "stop --only-ours" in un
+    assert "'stop --only-ours'" in _section(iss, "Code")          # güncellemede de
+    assert "localappdata" not in _section(iss, "UninstallDelete").lower()   # veri klasörü kalır
+    assert "localappdata" not in _section(iss, "InstallDelete").lower()
+    assert "TgDisk klasöründe duruyor" in iss
+
+
+def test_iss_verifies_winfsp_download():
+    iss = _iss()
+    assert re.search(r"Add\('\{#WinFspUrl\}',\s*'winfsp\.msi',\s*'\{#WinFspSha256\}'\)", iss)
+    assert "{app}\\winfsp.msi" in iss                          # sihirbazın "WinFsp'i kur" düğmesi
+
+
 def test_version_matches_pyproject():
     import tgdisk
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
