@@ -50,7 +50,7 @@ class Disk:
         self.blocks_per_part = blocks_per_part
         self._cache: OrderedDict[tuple[str, int], bytes] = OrderedDict()
         self._cache_max = cache_blocks
-        self._fk_cache: dict[int, bytes] = {}
+        self._fk_cache: dict[str, bytes] = {}   # uid → dosya anahtarı (id yeniden kullanılabilir)
 
     # ================================================================ başlangıç
 
@@ -78,10 +78,10 @@ class Disk:
         return self.index.list_dir(node.id)
 
     def _file_key(self, node: Node) -> bytes:
-        fk = self._fk_cache.get(node.id)
+        fk = self._fk_cache.get(node.uid)
         if fk is None:
             fk = crypto.unwrap_file_key(self.master, node.file_key)
-            self._fk_cache[node.id] = fk
+            self._fk_cache[node.uid] = fk
         return fk
 
     async def read(self, node: Node, offset: int, length: int, use_cache: bool = True) -> bytes:
@@ -250,7 +250,6 @@ class Disk:
         else:
             parent, name = self.index.parent_and_name(dst)
         self.index.move(node.id, parent.id, name, overwrite=overwrite)
-        self._fk_cache.pop(node.id, None)
         return self.index.node(node.id)
 
     async def rm(self, path: str, recursive: bool = False) -> None:

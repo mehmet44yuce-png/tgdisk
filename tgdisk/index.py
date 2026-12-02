@@ -8,6 +8,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from .sync.ops import PURGE_DELAY, ROOT_UID as SYNC_ROOT_UID
+
 ROOT_ID = 1
 
 SCHEMA = """
@@ -32,7 +34,8 @@ CREATE TABLE IF NOT EXISTS nodes (
     file_key    BLOB,              -- ana anahtarla sarılmış dosya anahtarı
     blocks_per_part INTEGER,
     state       TEXT NOT NULL DEFAULT 'ready',   -- ready | uploading
-    deleted_at  REAL               -- NULL değilse çöp kutusunda
+    deleted_at  REAL,              -- NULL değilse çöp kutusunda
+    rev         INTEGER NOT NULL DEFAULT 0       -- eşitleme: yerleşimi belirleyen kanal konumu; <0 = gönderilmedi
 );
 
 -- Aynı klasörde aynı adla yalnızca bir canlı kayıt
@@ -52,9 +55,41 @@ CREATE TABLE IF NOT EXISTS parts (
 -- Telegram'dan silinmesi bekleyen mesajlar (çöp boşaltma, yarım kalan yüklemeler)
 CREATE TABLE IF NOT EXISTS orphan_msgs (
     msg_id  INTEGER PRIMARY KEY,
-    added   REAL NOT NULL
+    added   REAL NOT NULL,
+    not_before REAL NOT NULL DEFAULT 0   -- bu zamandan önce silinmez (eşitlemede kalıcı silme gecikmesi)
+);
+
+-- Eşitleme: diğer bilgisayarlara gönderilecek yerel değişiklikler
+CREATE TABLE IF NOT EXISTS sync_outbox (
+    seq      INTEGER PRIMARY KEY AUTOINCREMENT,
+    op_id    TEXT NOT NULL UNIQUE,
+    body     TEXT NOT NULL,        -- op (JSON)
+    uids     TEXT NOT NULL,        -- yerleşimi bu op'a bağlı düğümler (JSON liste)
+    sent_pos INTEGER,              -- NULL = gönderilmedi
+    created  REAL NOT NULL
+);
+-- Eşitleme: düğümü ya da üst klasörü henüz gelmemiş uzak op'lar
+CREATE TABLE IF NOT EXISTS sync_pending (
+    id       INTEGER PRIMARY KEY,
+    pos      INTEGER NOT NULL,
+    wait_uid TEXT NOT NULL,
+    body     TEXT NOT NULL,
+    added    REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sync_pending_wait ON sync_pending(wait_uid);
+-- Eşitleme: uygulanmış op kimlikleri (aynı günlüğün iki kez gelmesine karşı)
+CREATE TABLE IF NOT EXISTS sync_seen (
+    op_id TEXT PRIMARY KEY,
+    pos   INTEGER NOT NULL,
+    ts    REAL NOT NULL
 );
 """
+
+# Eski veritabanlarına eklenecek sütunlar: (tablo, sütun, tanım)
+_ADDED_COLUMNS = [
+    ("nodes", "rev", "INTEGER NOT NULL DEFAULT 0"),
+    ("orphan_msgs", "not_before", "REAL NOT NULL DEFAULT 0"),
+]
 
 
 class IndexError_(Exception):
@@ -96,6 +131,7 @@ class Node:
     blocks_per_part: int | None
     state: str
     deleted_at: float | None
+    rev: int = 0
 
     @classmethod
     def from_row(cls, r: sqlite3.Row) -> "Node":
@@ -103,7 +139,7 @@ class Node:
             id=r["id"], uid=r["uid"], parent_id=r["parent_id"], name=r["name"],
             is_dir=bool(r["is_dir"]), size=r["size"], mtime=r["mtime"], ctime=r["ctime"],
             sha256=r["sha256"], file_key=r["file_key"], blocks_per_part=r["blocks_per_part"],
-            state=r["state"], deleted_at=r["deleted_at"],
+            state=r["state"], deleted_at=r["deleted_at"], rev=r["rev"],
         )
 
 
@@ -133,6 +169,7 @@ class Index:
         self.path = str(path)
         self.db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
         self.db.row_factory = sqlite3.Row
+        self._add_missing_columns()
         self.db.executescript(SCHEMA)
         self._ensure_root()
 
@@ -141,6 +178,13 @@ class Index:
 
     # ------------------------------------------------------------ yardımcılar
 
+    def _add_missing_columns(self) -> None:
+        """Eski sürümün veritabanına yeni sütunları ekler (SCHEMA'daki indekslerden önce)."""
+        for table, col, decl in _ADDED_COLUMNS:
+            cols = {r["name"] for r in self.db.execute(f"PRAGMA table_info({table})")}
+            if cols and col not in cols:
+                self.db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
+
     def _ensure_root(self) -> None:
         if self.db.execute("SELECT 1 FROM nodes WHERE id=?", (ROOT_ID,)).fetchone():
             return
@@ -148,8 +192,21 @@ class Index:
         self.db.execute(
             "INSERT INTO nodes(id, uid, parent_id, name, is_dir, mtime, ctime) "
             "VALUES (?, ?, NULL, '', 1, ?, ?)",
-            (ROOT_ID, str(uuid.uuid4()), now, now),
+            (ROOT_ID, SYNC_ROOT_UID, now, now),
         )
+
+    @property
+    def device_id(self) -> str | None:
+        """Eşitleme açıksa bu kurulumun cihaz kimliği."""
+        return self.get_meta("sync_device")
+
+    @property
+    def sync_enabled(self) -> bool:
+        return self.device_id is not None
+
+    def node_by_uid(self, uid: str) -> Node | None:
+        r = self.db.execute("SELECT * FROM nodes WHERE uid=?", (uid,)).fetchone()
+        return Node.from_row(r) if r else None
 
     def transaction(self):
         return _Tx(self.db)
@@ -400,21 +457,26 @@ class Index:
             for nid in sorted(set(targets), key=lambda i: -len(self._ancestors(i))):
                 msgs.extend(p.msg_id for p in self.parts(nid))
                 self.db.execute("DELETE FROM nodes WHERE id=?", (nid,))
-            self._queue_orphans(msgs)
+            # Eşitlemede diğer bilgisayar kalıcı silmeyi görene kadar parçaları okuyabilsin
+            self._queue_orphans(msgs, delay=PURGE_DELAY if self.sync_enabled else 0)
         return msgs
 
-    def orphans(self) -> list[int]:
-        return [r["msg_id"] for r in self.db.execute("SELECT msg_id FROM orphan_msgs")]
+    def orphans(self, now: float | None = None) -> list[int]:
+        """Telegram'dan silinme zamanı gelmiş mesajlar."""
+        now = time.time() if now is None else now
+        return [r["msg_id"] for r in self.db.execute(
+            "SELECT msg_id FROM orphan_msgs WHERE not_before <= ?", (now,))]
 
     def clear_orphans(self, msg_ids: list[int]) -> None:
         self.db.executemany("DELETE FROM orphan_msgs WHERE msg_id=?", [(m,) for m in msg_ids])
 
     # ------------------------------------------------------------ iç
 
-    def _queue_orphans(self, msgs: list[int]) -> None:
+    def _queue_orphans(self, msgs: list[int], delay: float = 0) -> None:
         now = time.time()
-        self.db.executemany("INSERT OR IGNORE INTO orphan_msgs(msg_id, added) VALUES (?,?)",
-                            [(m, now) for m in msgs])
+        self.db.executemany(
+            "INSERT OR IGNORE INTO orphan_msgs(msg_id, added, not_before) VALUES (?,?,?)",
+            [(m, now, now + delay) for m in msgs])
 
     def _touch(self, node_id: int | None) -> None:
         if node_id is not None:
