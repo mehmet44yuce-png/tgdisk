@@ -1,15 +1,23 @@
-"""Windows açılışında T: sürücüsünü gizli başlatma (HKCU Run + wscript ile gizli VBS)."""
+"""Windows açılışında T: sürücüsünü gizli başlatma (HKCU Run + wscript ile gizli VBS).
+
+Açılış kaydı tektir. Kurulum programı ve sihirbaz kaydı yalnızca boşsa ya da zaten bu
+programı başlatıyorsa yazar; başka bir TgDisk kurulumunu (ör. geliştirme kurulumu)
+gösteriyorsa dokunmaz. `tgdisk autostart on` açık komut olduğu için zorla yazar.
+"""
 
 from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 from .app import AppError
-from .config import Paths
+from .config import Paths, default_home
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "TgDisk"
+VBS_NAME = "tgdisk-mount.vbs"
+START_VBS_NAME = "tgdisk-start.vbs"
 
 
 def _require_windows() -> None:
@@ -28,7 +36,61 @@ def is_running(paths: Paths) -> bool:
     return False
 
 
-def _launch_vbs(vbs) -> None:
+def our_command() -> str:
+    from .mount import launch_command
+    return launch_command(sys.executable, bool(getattr(sys, "frozen", False)))
+
+
+def write_vbs(path: Path, text: str) -> None:
+    """UTF-16 LE + BOM: wscript bunu okur; Türkçe dışı harfli kullanıcı adları da bozulmaz."""
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(b"\xff\xfe" + text.encode("utf-16-le"))
+    tmp.replace(path)
+
+
+def _read_vbs(path: Path) -> str | None:
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return None
+    if raw[:2] == b"\xff\xfe":
+        return raw[2:].decode("utf-16-le", errors="replace")
+    return raw.decode("cp1254", errors="replace")      # eski sürümlerin yazdığı biçim
+
+
+def _run_value(vbs: Path) -> str:
+    return f'wscript.exe //B //Nologo "{vbs}"'
+
+
+def current_target() -> str | None:
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            value, _type = winreg.QueryValueEx(k, RUN_NAME)
+            return str(value)
+    except FileNotFoundError:
+        return None
+
+
+def _write_run(command: str) -> None:
+    import winreg
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
+        winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, command)
+
+
+def is_ours(paths: Paths) -> bool:
+    target = current_target()
+    if target is None:
+        return True
+    vbs = paths.home / VBS_NAME
+    if str(vbs).lower() not in target.lower():
+        return False
+    from .mount import autostart_vbs
+    text = _read_vbs(vbs)
+    return text is not None and autostart_vbs(our_command()) in text
+
+
+def _launch_vbs(vbs: Path) -> None:
     """VBS'i pencere açmadan başlatır; başlatan terminal kapansa da yaşasın diye mümkünse
     iş nesnesinden ayrılır. (DETACHED_PROCESS kullanılmaz: alt süreçler pencere açardı.)"""
     base = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -39,15 +101,17 @@ def _launch_vbs(vbs) -> None:
         subprocess.Popen(cmd, creationflags=base)
 
 
-def enable_autostart(paths: Paths, start_now: bool) -> str:
-    """Açılış kaydını yazar; start_now ise sürücüyü hemen de başlatır. "on" döner."""
+def enable_autostart(paths: Paths, start_now: bool, force: bool = False) -> str:
+    """Açılış kaydını yazar ("on"); kayıt başka bir programı gösteriyorsa ve force yoksa
+    dokunmaz ("skipped-foreign"). start_now ise sürücüyü hemen de başlatır."""
     _require_windows()
-    import winreg
+    if not force and not is_ours(paths):
+        return "skipped-foreign"
     from .mount import autostart_vbs
-    vbs = paths.home / "tgdisk-mount.vbs"
-    vbs.write_bytes(autostart_vbs(sys.executable).encode("cp1254", errors="replace"))
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-        winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, f'wscript.exe //B //Nologo "{vbs}"')
+    paths.home.mkdir(parents=True, exist_ok=True)
+    vbs = paths.home / VBS_NAME
+    write_vbs(vbs, autostart_vbs(our_command()))
+    _write_run(_run_value(vbs))
     if start_now and not is_running(paths):
         _launch_vbs(vbs)
     return "on"
@@ -61,4 +125,23 @@ def disable_autostart(paths: Paths) -> None:
             winreg.DeleteValue(k, RUN_NAME)
         except FileNotFoundError:
             pass
-    (paths.home / "tgdisk-mount.vbs").unlink(missing_ok=True)
+    (paths.home / VBS_NAME).unlink(missing_ok=True)
+
+
+def has_remembered_key(paths: Paths) -> bool:
+    return (paths.home / "master.dpapi").exists()
+
+
+def start_background(paths: Paths) -> bool:
+    """Sürücüyü pencere açmadan şimdi başlatır (açılış kaydına dokunmaz). Zaten açıksa,
+    parola hatırlanmamışsa ya da veri klasörü varsayılan değilse (deneme kurulumu asıl
+    T:'yle çakışmasın) başlatmaz ve False döner."""
+    _require_windows()
+    if (is_running(paths) or not has_remembered_key(paths)
+            or paths.home.resolve() != default_home().resolve()):
+        return False
+    from .mount import autostart_vbs
+    vbs = paths.home / START_VBS_NAME
+    write_vbs(vbs, autostart_vbs(our_command()))
+    _launch_vbs(vbs)
+    return True

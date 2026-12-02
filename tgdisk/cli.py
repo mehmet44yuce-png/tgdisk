@@ -7,7 +7,7 @@
     tgdisk info                 kullanım özeti
     tgdisk mount                T: sürücüsü olarak bağla (Ctrl+C ile kapanır)
     tgdisk remember / forget    bu bilgisayarda parolayı hatırla / unut
-    tgdisk status / stop        sürücü durumu / yüklemeler bitince kapat
+    tgdisk status / start / stop  sürücü durumu / arka planda başlat / yüklemeler bitince kapat
     tgdisk autostart on|off     Windows açılışında sürücüyü gizli başlat
     tgdisk ls [yol] [-l]        listele
     tgdisk mkdir [-p] yol       klasör oluştur
@@ -434,7 +434,12 @@ async def _mount_background(paths: Paths, run) -> None:
 async def cmd_status(args, paths: Paths) -> None:
     from .mount import read_status
     st = read_status(paths.home)
-    if st is None or not _is_running(paths):
+    running = st is not None and _is_running(paths)
+    if getattr(args, "quiet", False):           # kurulum programı için: 0 açık, 3 kapalı
+        if not running:
+            sys.exit(3)
+        return
+    if not running:
         print("Sürücü kapalı.")
         return
     print(f"{st['drive']} sürücüsü açık.")
@@ -494,8 +499,24 @@ async def cmd_autostart(args, paths: Paths) -> None:
         print("Otomatik başlatma kapatıldı. Açık sürücüyü kapatmak için: tgdisk stop")
         return
     was_running = _is_running(paths)
-    state = enable_autostart(paths, start_now=args.now)
+    state = enable_autostart(paths, start_now=args.now, force=True)   # açık istek: değiştir
     _say_autostart(state, started=args.now and not was_running)
+
+
+async def cmd_start(args, paths: Paths) -> None:
+    """Sürücüyü pencere açmadan arka planda başlatır (kurulum programı güncellemeden sonra)."""
+    from .autostart import has_remembered_key, start_background
+    if _is_running(paths):
+        print("Sürücü zaten açık.")
+        return
+    if not has_remembered_key(paths):
+        raise AppError("Bu bilgisayarda parola hatırlanmamış; önce 'tgdisk remember' "
+                       "çalıştırın ya da 'tgdisk mount' kullanın.")
+    if not is_default_home(paths):
+        raise AppError("Arka planda başlatma yalnız varsayılan veri klasöründe; "
+                       "bu klasör için 'tgdisk mount' kullanın.")
+    start_background(paths)
+    print("Sürücü arka planda başlatıldı (birkaç saniye içinde görünür).")
 
 
 async def cmd_info(args, paths: Paths) -> None:
@@ -689,8 +710,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--background", action="store_true",
                    help="penceresiz çalış (Windows açılışı için), çıktı mount.log'a")
     p.set_defaults(fn=cmd_mount)
-    sp.add_parser("status", help="sürücü açık mı, bekleyen yükleme var mı").set_defaults(
-        fn=cmd_status)
+    p = sp.add_parser("status", help="sürücü açık mı, bekleyen yükleme var mı")
+    p.add_argument("--quiet", action="store_true",
+                   help="yazma; çıkış kodu 0 = açık, 3 = kapalı")
+    p.set_defaults(fn=cmd_status)
+    sp.add_parser("start", help="sürücüyü pencere açmadan arka planda başlat"
+                  ).set_defaults(fn=cmd_start)
     sp.add_parser("stop", help="sürücüyü yüklemeler bitince kapat").set_defaults(fn=cmd_stop)
     p = sp.add_parser("autostart", help="Windows açılışında sürücüyü gizli başlat")
     p.add_argument("state", choices=["on", "off"])
