@@ -5,8 +5,8 @@ Telegram'ı uçtan uca şifreli bir depolama alanı olarak kullanan ve Windows't
 dosyalarınız bilgisayarınızda şifrelenir, Telegram'a yalnızca anlamsız veri gider.
 
 > **Durum:** Komut satırı ve `T:` sürücüsü çalışıyor; gerçek Telegram'da 1 GiB'tan büyük
-> dosyalarla denendi. Aynı disk birden çok bilgisayarda kullanılabilir (`tgdisk join`).
-> Sırada: tek tıkla kurulum.
+> dosyalarla denendi. Aynı disk birden çok bilgisayarda kullanılabilir; ikinci bilgisayar
+> tek dosyalık kurulum programı ve kurulum sihirbazıyla eklenir.
 
 ## Nasıl çalışır
 
@@ -76,16 +76,26 @@ Aynı dosyaları ikinci bir bilgisayarda (ör. evde) görmek için:
 
 1. Asıl bilgisayarda bu sürüm bir kez açılmış olmalı (`T:` açılışta ya da `tgdisk info`).
    İlk açılışta dizinin şifreli kopyası ve kasa kanala konur; dosyalar yeniden yüklenmez.
-2. İkinci bilgisayara yukarıdaki 1. ve 4. adımlarla kurun, ama `tgdisk init` yerine:
+2. Asıl bilgisayarda bir komut penceresinde `tgdisk kurulum-kodu` yazın. Çıkan `TGD1-...`
+   kodunu kendinize gönderin (kod API bilgilerinizi taşır; hesabınıza ya da dosyalarınıza
+   erişim vermez, yine de yalnız kendinize gönderin).
+3. İkinci bilgisayarda `TgDisk-Kurulum-<sürüm>.exe` dosyasını çalıştırın. Windows
+   "bilinmeyen yayımcı" uyarısı verirse **Ek bilgi → Yine de çalıştır**. Kurulum yönetici izni
+   istemez; WinFsp yoksa indirip kurar (bunun için Windows bir kez izin ister).
+4. Kurulumun sonunda açılan **TgDisk Kurulum Sihirbazı** sırayla şunları ister: kurulum
+   kodu, Telegram girişi (telefonla QR okutma ya da numara + kod), kanal seçimi ve
+   **asıl bilgisayardaki TgDisk parolası** (unuttuysanız kurtarma anahtarı). Parola bu
+   bilgisayarda Windows hesabınıza bağlı olarak saklanır; `T:` Windows açılışında gelir.
+
+Komut satırını tercih ederseniz sihirbaz yerine yukarıdaki kurulum adımlarından sonra
+`tgdisk join` aynı işi soru-cevapla yapar (`--recovery`: kurtarma anahtarıyla).
+
+Kurulum dosyasını kendiniz üretmek için (Windows, Python 3.12, Inno Setup 6):
 
 ```powershell
-tgdisk join
+pip install -e .[gui,build]
+python packaging/build.py      # dist\TgDisk-Kurulum-<sürüm>.exe
 ```
-
-`join` aynı API bilgilerini ve aynı Telegram hesabıyla girişi ister, kanallarınızı listeler,
-TgDisk'in kanalını seçersiniz ve **asıl bilgisayardaki TgDisk parolasını** yazarsınız
-(parolayı unuttuysanız `tgdisk join --recovery` ile kurtarma anahtarı). Sonunda parolanın
-hatırlanmasını ve `T:`'nin Windows açılışında gelmesini seçebilirsiniz.
 
 Aynı dosyayı iki bilgisayarda aynı anda kaydederseniz kanala **en son ulaşan** geçerli olur;
 diğeri Çöp Kutusu'na gider. Bir parolayı bir bilgisayarda değiştirmek (`tgdisk passwd`)
@@ -97,8 +107,10 @@ diğerlerinde de geçerli olur.
 tgdisk mount                        T: sürücüsünü bu pencerede aç (Ctrl+C ile kapanır)
 tgdisk autostart on|off [--now]     Windows açılışında gizli başlat / kapat
 tgdisk status                       sürücü açık mı, bekleyen yükleme var mı
+tgdisk start                        sürücüyü pencere açmadan arka planda başlat
 tgdisk stop                         yüklemeler bitince sürücüyü kapat
 tgdisk remember | forget            bu bilgisayarda parolayı hatırla / unut
+tgdisk kurulum-kodu                 diğer bilgisayarın kurulum sihirbazı için kod
 tgdisk join [--recovery]            başka bilgisayardaki TgDisk'e katıl
 
 tgdisk info                         kullanım özeti
@@ -156,5 +168,5 @@ klasörü), sürücü başlatma ayarları ve Windows anahtar saklama testleri.
 | 1 | Şifreleme, parçalama, SQLite dizin, CLI | ✅ |
 | 2 | WebDAV + rclone/WinFsp ile `T:` sürücüsü, parolasız açılış, otomatik başlatma, çöp kutusu klasörü | ✅ |
 | 3 | Dizin eşitleme (birden çok bilgisayar, `tgdisk join`) ✅ · devam ettirilebilir yükleme ⏳ | ⏳ |
-| 4 | Tek dosyalık kurulum programı, tepsi simgesi, kurulum sihirbazı | ⏳ |
+| 4 | Tek dosyalık kurulum programı ✅ · katılma sihirbazı ✅ · tepsi simgesi ⏳ | ⏳ |
 | 5 | Küçük dosya paketleme, dedup, çoklu hesap | ⏳ |
