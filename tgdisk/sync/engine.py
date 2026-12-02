@@ -6,6 +6,7 @@ Kanaldaki belge türleri uzantıdan anlaşılır (adlar rastgele):
 
 from __future__ import annotations
 
+import base64
 import secrets
 import time
 from pathlib import Path
@@ -13,9 +14,10 @@ from typing import Callable
 
 from .. import crypto
 from ..backends.base import Backend
-from ..index import Index
-from .apply import apply_op, retry_pending
-from .ops import POS_MUL, decode_journal, encode_journal
+from ..index import ROOT_ID, Index
+from .apply import _rescue_folder, apply_op, pending_count, retry_pending
+from .ops import (POS_MUL, RESCUE_UID, ROOT_UID, SEEN_KEEP, SNAPSHOT_EVERY, decode_journal,
+                  decode_snapshot, encode_journal, encode_snapshot)
 
 JOURNAL_EXT = ".dat"
 SNAPSHOT_EXT = ".pak"
@@ -116,6 +118,85 @@ class Sync:
         db.execute("UPDATE sync_seen SET pos=? WHERE op_id=?", (first, op["id"]))
         if op.get("uid"):
             db.execute("UPDATE nodes SET rev=? WHERE uid=? AND rev=?", (first, op["uid"], later))
+
+    # ------------------------------------------------------------ anlık görüntü
+
+    async def snapshot(self) -> int | None:
+        """Dizinin tamamını şifreli tek belge olarak yükler. Bekleyen yerel ya da uzak
+        değişiklik varsa almaz (None). Yeni bilgisayar buradan başlar."""
+        await self.pull()
+        await self.push()
+        if self.index.unsent_count() or pending_count(self.index):
+            return None
+        payload = {"dev": self.index.device_id,
+                   "upto": int(self.index.get_meta("sync_last_msg", "0")),
+                   "nodes": self._snapshot_nodes(),
+                   "seen": [[r["op_id"], r["pos"], r["ts"]] for r in self.index.db.execute(
+                       "SELECT op_id, pos, ts FROM sync_seen WHERE ts > ?",
+                       (time.time() - SEEN_KEEP,))]}
+        msg_id = await self._upload(encode_snapshot(self.master, payload), SNAPSHOT_EXT)
+        self.index.set_meta("sync_ops_since_snap", "0")
+        self.index.set_meta("sync_last_snapshot", str(msg_id))
+        return msg_id
+
+    async def snapshot_if_due(self) -> int | None:
+        if int(self.index.get_meta("sync_ops_since_snap", "0")) >= SNAPSHOT_EVERY:
+            return await self.snapshot()
+        return None
+
+    def _snapshot_nodes(self) -> list[dict]:
+        idx = self.index
+        rows = idx.db.execute(
+            "SELECT n.*, p.uid AS parent_uid FROM nodes n JOIN nodes p ON p.id = n.parent_id "
+            "WHERE n.state='ready'").fetchall()
+        out = []
+        for r in rows:
+            out.append({
+                "uid": r["uid"], "parent": r["parent_uid"], "name": r["name"],
+                "is_dir": bool(r["is_dir"]), "size": r["size"], "mtime": r["mtime"],
+                "ctime": r["ctime"], "sha256": r["sha256"],
+                "fk": base64.b64encode(r["file_key"]).decode("ascii") if r["file_key"] else None,
+                "bpp": r["blocks_per_part"], "del": r["deleted_at"], "rev": r["rev"],
+                "depth": len(idx._ancestors(r["id"])),
+                "parts": [[p.idx, p.msg_id, p.plain_size, p.cipher_size]
+                          for p in idx.parts(r["id"])],
+            })
+        out.sort(key=lambda n: n["depth"])           # üst klasörler önce
+        return out
+
+    async def bootstrap(self) -> None:
+        """Boş dizini kanaldaki en yeni anlık görüntüden kurar, sonraki günlüğü uygular."""
+        if self.index.db.execute("SELECT COUNT(*) FROM nodes WHERE id != ?",
+                                 (ROOT_ID,)).fetchone()[0]:
+            raise SyncError("Bu bilgisayardaki dizin boş değil; katılma yalnızca yeni kurulumda yapılır.")
+        doc = await self.backend.latest_doc(SNAPSHOT_EXT)
+        if doc is None:
+            raise SyncError("Bu kanalda eşitleme bilgisi yok. Önce asıl bilgisayarda TgDisk'in "
+                            "yeni sürümünü bir kez açın.")
+        payload = decode_snapshot(self.master, await self.backend.download(doc.msg_id))
+        db = self.index.db
+        with self.index.transaction():
+            ids = {ROOT_UID: ROOT_ID}
+            for n in payload["nodes"]:
+                parent_id = ids.get(n["parent"])
+                if parent_id is None:                # olmamalı; yine de kaybetme
+                    parent_id = _rescue_folder(self.index).id
+                    ids.setdefault(RESCUE_UID, parent_id)
+                fk = base64.b64decode(n["fk"]) if n["fk"] else None
+                cur = db.execute(
+                    "INSERT INTO nodes(uid, parent_id, name, is_dir, size, mtime, ctime, sha256, "
+                    "file_key, blocks_per_part, state, deleted_at, rev) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,'ready',?,?)",
+                    (n["uid"], parent_id, n["name"], int(n["is_dir"]), n["size"], n["mtime"],
+                     n["ctime"], n["sha256"], fk, n["bpp"], n["del"], n["rev"]))
+                ids[n["uid"]] = cur.lastrowid
+                db.executemany(
+                    "INSERT INTO parts(node_id, idx, msg_id, plain_size, cipher_size) "
+                    "VALUES (?,?,?,?,?)", [(cur.lastrowid, *p) for p in n["parts"]])
+            db.executemany("INSERT OR IGNORE INTO sync_seen(op_id, pos, ts) VALUES (?,?,?)",
+                           [tuple(s) for s in payload["seen"]])
+            self.index.set_meta("sync_last_msg", str(payload["upto"]))
+        await self.pull()
 
     # ------------------------------------------------------------ yardımcı
 

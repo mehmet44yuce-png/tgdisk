@@ -143,6 +143,81 @@ async def test_undecryptable_doc_is_skipped(pcs, tmp_path):
     assert any("atlandı" in m for m in b.said)
 
 
+async def _rich_tree(pc, tmp_path):
+    await pc.disk.mkdir("/D")
+    await _put(pc, tmp_path, "/D/f.bin", b"Z" * 5_000_000)
+    await pc.disk.mkdir("/D/alt")
+    await _put(pc, tmp_path, "/t.txt", b"cop")
+    await pc.disk.rm("/t.txt")
+    await _put(pc, tmp_path, "/v.txt", b"1")
+    await _put(pc, tmp_path, "/v.txt", b"22")            # eski sürüm çöpte
+
+
+async def test_join_from_snapshot_matches(pcs, tmp_path, master):
+    a, _b = pcs
+    await _rich_tree(a, tmp_path)
+    assert await a.sync.snapshot() is not None
+    await a.disk.mkdir("/sonradan")
+    await a.sync.push()
+    c = make_pc(tmp_path, "c", tmp_path / "kanal", master)
+    await c.sync.bootstrap()
+    assert dump(c.index) == dump(a.index)
+    assert "/sonradan" in live_paths(c.index)
+    assert await c.disk.read(c.disk.stat("/D/f.bin"), 4_999_998, 2) == b"ZZ"
+    c.index.close()
+
+
+async def test_snapshot_refused_when_not_settled(pcs, tmp_path, monkeypatch):
+    a, _b = pcs
+    from sync_helpers import op_file
+    from tgdisk.sync.apply import apply_op
+    apply_op(a.index, op_file("f1", "gelmeyen-klasor", "x"), 5_000_000)
+    assert await a.sync.snapshot() is None                     # bekleyen uzak kayıt var
+    a.index.db.execute("DELETE FROM sync_pending")
+
+    async def no_push():
+        return 0
+    monkeypatch.setattr(a.sync, "push", no_push)
+    await a.disk.mkdir("/k")
+    assert await a.sync.snapshot() is None                     # gönderilmemiş yerel değişiklik var
+    assert await a.backend.latest_doc(".pak") is None
+
+
+async def test_bootstrap_without_snapshot_raises(pcs):
+    from tgdisk.sync.engine import SyncError
+    a, _b = pcs
+    with pytest.raises(SyncError):
+        await a.sync.bootstrap()
+
+
+async def test_bootstrap_refuses_non_empty_index(pcs, tmp_path):
+    from tgdisk.sync.engine import SyncError
+    a, b = pcs
+    await a.disk.mkdir("/x")
+    await a.sync.snapshot()
+    await b.disk.mkdir("/benim")
+    with pytest.raises(SyncError):
+        await b.sync.bootstrap()
+
+
+async def test_snapshot_replay_overlap_is_harmless(pcs, tmp_path, master):
+    a, _b = pcs
+    await _rich_tree(a, tmp_path)
+    await a.sync.push()
+    await a.sync.snapshot()
+    c = make_pc(tmp_path, "c", tmp_path / "kanal", master)
+    await c.sync.bootstrap()
+    before = dump(c.index)
+    c.index.set_meta("sync_last_msg", "0")                     # tüm günlüğü baştan yeniden uygula
+    await c.sync.pull()
+    assert dump(c.index) == before
+    c.index.db.execute("DELETE FROM sync_seen")                # tekrar koruması olmadan da
+    c.index.set_meta("sync_last_msg", "0")
+    assert await c.sync.pull() > 0
+    assert dump(c.index) == before
+    c.index.close()
+
+
 async def test_journal_has_no_plaintext_names(pcs, tmp_path, master):
     a, _b = pcs
     await _put(a, tmp_path, "/gizli-ad-123.txt", b"x")
