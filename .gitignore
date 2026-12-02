@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+# Yerel çalışma notları (kişisel ayrıntı içerir; depo herkese açık)
+CLAUDE.md
+# Kullanıcı verisi asla depoya girmesin
+*.session
+session.enc
+vault.json
+config.json
+index.db*

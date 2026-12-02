@@ -1,0 +1,383 @@
+"""`tgdisk mount`: yerel WebDAV sunucusu + rclone mount ile Windows sürücüsü.
+
+Akış:
+  1. Kasa açılır (App), WebDAV sunucusu 127.0.0.1'de rastgele bir porta ve
+     rastgele bir jetona bağlanır (aynı asyncio döngüsünde, Telethon ile birlikte).
+  2. rclone pencere açmadan başlatılır (CREATE_NO_WINDOW). Jeton ve rc parolası
+     komut satırına değil ortam değişkenlerine yazılır.
+  3. rclone, yazılanları önce yerel ön belleğe alır ve arkada sunucuya PUT eder.
+  4. Ctrl+C: bekleyen yükleme varsa bitmesi beklenir (ikinci Ctrl+C hemen kapatır;
+     kalanlar rclone ön belleğinde durur ve sonraki açılışta gönderilir), sonra
+     rclone kapatılır, sunucu durdurulur.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import atexit
+import contextlib
+import glob
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import httpx
+import uvicorn
+
+from .app import App
+from .webdav import create_app
+
+
+class MountError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- saf yardımcılar
+
+
+def find_rclone(explicit: str | None) -> str:
+    if explicit:
+        if Path(explicit).is_file():
+            return explicit
+        raise MountError(f"rclone bulunamadı: {explicit}")
+    found = shutil.which("rclone")
+    if found:
+        return found
+    base = os.environ.get("LOCALAPPDATA", "")
+    hits = sorted(glob.glob(os.path.join(
+        base, "Microsoft", "WinGet", "Packages", "Rclone.Rclone_*", "*", "rclone.exe")))
+    if hits:
+        return hits[-1]
+    raise MountError("rclone kurulu değil. Kurmak için: winget install Rclone.Rclone")
+
+
+def winfsp_installed() -> bool:
+    if sys.platform != "win32":
+        return True
+    for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles")):
+        if base and Path(base, "WinFsp", "bin").exists():
+            return True
+    return False
+
+
+def rclone_args(rclone: str, drive: str, cache_dir: Path, cache_size: str,
+                rc_port: int, log_file: Path) -> list[str]:
+    return [
+        rclone, "mount", ":webdav:", drive,
+        "--vfs-cache-mode", "full",          # yazılanlar önce yerel ön belleğe
+        "--vfs-cache-max-size", cache_size,
+        "--vfs-cache-max-age", "720h",
+        "--vfs-write-back", "10s",
+        "--cache-dir", str(cache_dir),
+        "--network-mode",                    # Gezgin çöp kutusu / gereksiz taramalar yok
+        "--volname", r"\\TgDisk\TgDisk",
+        "--transfers", "1",                  # Telegram'a tek tek yükle (hesap güvenliği)
+        "--checkers", "2",
+        "--timeout", "6h",                   # PUT cevabı, Telegram yüklemesi bitince gelir
+        "--contimeout", "30s",
+        "--dir-cache-time", "10s",           # Çöp Kutusu gibi sunucuda değişen listeler için
+                                             # (sunucu yerel, listeleme ucuz)
+        "--rc", "--rc-addr", f"127.0.0.1:{rc_port}",
+        "--log-file", str(log_file), "--log-level", "NOTICE",
+    ]
+
+
+def rclone_env(base: dict, port: int, token: str, rc_user: str, rc_pass: str,
+               config_file: Path) -> dict:
+    env = dict(base)
+    env.update({
+        "RCLONE_CONFIG": str(config_file),
+        "RCLONE_WEBDAV_URL": f"http://127.0.0.1:{port}",
+        "RCLONE_WEBDAV_VENDOR": "other",
+        "RCLONE_WEBDAV_BEARER_TOKEN": token,
+        "RCLONE_RC_USER": rc_user,
+        "RCLONE_RC_PASS": rc_pass,
+    })
+    return env
+
+
+def stop_file(home: Path) -> Path:
+    return home / "mount.stop"
+
+
+def status_file(home: Path) -> Path:
+    return home / "mount.status.json"
+
+
+def read_status(home: Path) -> dict | None:
+    try:
+        return json.loads(status_file(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _write_status(home: Path, drive: str, pending: int) -> None:
+    tmp = status_file(home).with_suffix(".tmp")
+    tmp.write_text(json.dumps({"drive": drive, "pending": pending, "updated": time.time()}),
+                   encoding="utf-8")
+    os.replace(tmp, status_file(home))
+
+
+def autostart_vbs(python_exe: str) -> str:
+    """Windows açılışında gizli başlatıcı (wscript + Run ..., 0, True; pencere açmaz)."""
+    exe = python_exe
+    if exe.lower().endswith("pythonw.exe"):
+        exe = exe[: -len("pythonw.exe")] + "python.exe"
+    cmd = f'""{exe}"" -m tgdisk mount --background'
+    return ("' TgDisk: T: sürücüsünü Windows açılışında gizli başlatır.\r\n"
+            "' Oluşturan: tgdisk autostart on   Kaldırmak için: tgdisk autostart off\r\n"
+            "Option Explicit\r\n"
+            "Dim sh, rc\r\n"
+            'Set sh = CreateObject("WScript.Shell")\r\n'
+            f'rc = sh.Run("{cmd}", 0, True)\r\n'
+            "WScript.Quit rc\r\n")
+
+
+def pending_uploads(stats: dict) -> int:
+    dc = stats.get("diskCache") or {}
+    return int(dc.get("uploadsInProgress", 0)) + int(dc.get("uploadsQueued", 0))
+
+
+def bind_to_parent(proc: subprocess.Popen):
+    """Windows: proc'u 'iş nesnesi'ne koyar; bu süreç nasıl kapanırsa kapansın (pencere
+    çarpıyla kapatılsa bile) proc da kapanır. Dönen tutamaç açık tutulmalıdır."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    from ctypes import wintypes
+
+    class _Basic(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class _IO(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class _Extended(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", _Basic), ("IoInfo", _IO),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+    k32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                            wintypes.DWORD]
+    k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = _Extended()
+    info.BasicLimitInformation.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    ok = k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)) and \
+        k32.AssignProcessToJobObject(job, int(proc._handle))
+    return job if ok else None
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class _Server(uvicorn.Server):
+    """Ctrl+C'yi uvicorn değil biz yönetelim (önce bekleyen yüklemeler biter)."""
+
+    @contextlib.contextmanager
+    def capture_signals(self):
+        yield
+
+
+# ---------------------------------------------------------------- çalıştırma
+
+
+async def run_mount(app: App, say=print, interactive: bool = True) -> None:
+    cfg = app.cfg
+    if not winfsp_installed():
+        raise MountError("WinFsp kurulu değil. Kurmak için: winget install WinFsp.WinFsp")
+    rclone = find_rclone(cfg.rclone_path)
+    drive = cfg.mount_drive.rstrip("\\/")
+    if os.path.exists(drive + "\\"):
+        raise MountError(f"{drive} sürücüsü zaten kullanımda")
+    cache_dir = Path(cfg.mount_cache_dir) if cfg.mount_cache_dir else app.paths.home / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    log_file = app.paths.home / "rclone.log"
+    conf = app.paths.home / "rclone.conf"
+    conf.touch(exist_ok=True)
+
+    token = secrets.token_urlsafe(32)
+    rc_user, rc_pass = "tgdisk", secrets.token_urlsafe(24)
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    rc_port = _free_port()
+
+    dav = create_app(app.disk, token, quota_total=cfg.mount_quota_gb * 1024 ** 3)
+    server = _Server(uvicorn.Config(dav, log_level="warning", access_log=False, lifespan="off"))
+    server_task = asyncio.create_task(server.serve(sockets=[sock]))
+    while not server.started:
+        if server_task.done():
+            server_task.result()
+            raise MountError("WebDAV sunucusu başlamadı")
+        await asyncio.sleep(0.05)
+
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    proc = subprocess.Popen(
+        rclone_args(rclone, drive, cache_dir, cfg.mount_cache_size, rc_port, log_file),
+        env=rclone_env(os.environ, port, token, rc_user, rc_pass, conf),
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=flags)
+    atexit.register(_kill, proc)   # ikinci Ctrl+C ya da beklenmedik çıkışta sürücü kalmasın
+    job = bind_to_parent(proc)     # pencere çarpıyla kapatılsa da rclone kalmasın
+    if job is None and sys.platform == "win32":
+        say("Uyarı: pencere çarpıyla kapatılırsa sürücü askıda kalabilir; Ctrl+C kullanın.")
+
+    home = app.paths.home
+    stop_file(home).unlink(missing_ok=True)       # eski bir durdurma isteği kalmasın
+    rc = httpx.AsyncClient(base_url=f"http://127.0.0.1:{rc_port}", auth=(rc_user, rc_pass),
+                           timeout=10)
+    try:
+        await _wait_drive(proc, drive, log_file)
+        _write_status(home, drive, 0)
+        if interactive:
+            say(f"\n{drive} sürücüsü hazır. Dosya Gezgini'nde açabilirsiniz.")
+            say("Kapatmak için bu pencerede Ctrl+C'ye basın (pencereyi kapatmayın).\n")
+        else:
+            say(f"{drive} sürücüsü hazır.")
+        try:
+            await _watch(proc, rc, say, home, drive)
+        except asyncio.CancelledError:
+            pass
+        await _drain(proc, rc, say, home, drive)
+    finally:
+        say("Sürücü kapatılıyor...")
+        await _stop_rclone(proc, rc)
+        await rc.aclose()
+        server.should_exit = True
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await asyncio.wait_for(server_task, 10)
+        status_file(home).unlink(missing_ok=True)
+        stop_file(home).unlink(missing_ok=True)
+        notify_drive_removed(drive)
+        say("Kapandı.")
+
+
+async def _wait_drive(proc: subprocess.Popen, drive: str, log_file: Path) -> None:
+    t0 = time.monotonic()
+    while not os.path.exists(drive + "\\"):
+        if proc.poll() is not None:
+            raise MountError("rclone başlamadı:\n" + _log_tail(log_file))
+        if time.monotonic() - t0 > 60:
+            raise MountError(f"{drive} 60 sn içinde görünmedi:\n" + _log_tail(log_file))
+        await asyncio.sleep(0.5)
+
+
+async def _stats(rc: httpx.AsyncClient) -> dict | None:
+    try:
+        r = await rc.post("/vfs/stats")
+        return r.json() if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
+async def _watch(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
+                 drive: str) -> None:
+    """Sürücü açıkken: bekleyen yüklemeleri gösterir; `tgdisk stop` isteği gelince döner."""
+    last = 0
+    while proc.poll() is None:
+        if stop_file(home).exists():
+            stop_file(home).unlink(missing_ok=True)
+            say("Durdurma isteği alındı.")
+            return
+        st = await _stats(rc)
+        if st is not None:
+            n = pending_uploads(st)
+            if n != last:
+                say(f"  Telegram'a gönderilmeyi bekleyen dosya: {n}" if n
+                    else "  Bekleyen yükleme yok, her şey Telegram'da.")
+                last = n
+                _write_status(home, drive, n)
+        await asyncio.sleep(2)
+    raise MountError("rclone beklenmedik şekilde kapandı; ayrıntı: rclone.log")
+
+
+async def _drain(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
+                 drive: str) -> None:
+    """Bekleyen yüklemeler bitene kadar bekler. Ctrl+C ya da ikinci `tgdisk stop` vazgeçirir."""
+    told = False
+    try:
+        while proc.poll() is None:
+            if stop_file(home).exists():
+                return
+            st = await _stats(rc)
+            n = pending_uploads(st) if st else 0
+            _write_status(home, drive, n)
+            if n == 0:
+                return
+            if not told:
+                say(f"\n{n} dosya hâlâ Telegram'a gönderiliyor; bitince kapanacak.")
+                say("Hemen kapatmak için Ctrl+C'ye tekrar basın "
+                    "(kalanlar sonraki açılışta gönderilir).")
+                told = True
+            await asyncio.sleep(2)
+    except asyncio.CancelledError:
+        return
+
+
+async def _stop_rclone(proc: subprocess.Popen, rc: httpx.AsyncClient) -> None:
+    if proc.poll() is None:
+        with contextlib.suppress(httpx.HTTPError):
+            await rc.post("/core/quit")
+        for _ in range(30):
+            if proc.poll() is not None:
+                return
+            await asyncio.sleep(0.5)
+    _kill(proc)
+
+
+def notify_drive_removed(drive: str) -> None:
+    """Gezgin'e sürücünün kalktığını bildirir; yoksa 'bağlantısı kopmuş' simgesi kalır."""
+    root = drive.rstrip("\\/") + "\\"
+    if sys.platform != "win32" or os.path.exists(root):
+        return
+    import ctypes
+    with contextlib.suppress(OSError, AttributeError):
+        shell32 = ctypes.WinDLL("shell32")
+        shell32.SHChangeNotify.argtypes = [ctypes.c_long, ctypes.c_uint, ctypes.c_wchar_p,
+                                           ctypes.c_void_p]
+        # SHCNE_DRIVEREMOVED, SHCNE_MEDIAREMOVED, SHCNE_NETUNSHARE; SHCNF_PATHW | SHCNF_FLUSH
+        for ev in (0x80, 0x40, 0x400):
+            shell32.SHChangeNotify(ev, 0x0005 | 0x1000, root, None)
+
+
+def _kill(proc: subprocess.Popen) -> None:
+    if proc.poll() is None:
+        proc.kill()
+        with contextlib.suppress(Exception):
+            proc.wait(10)
+
+
+def _log_tail(log_file: Path, n: int = 15) -> str:
+    try:
+        lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return "(rclone.log okunamadı)"
+    return "\n".join(lines[-n:])
