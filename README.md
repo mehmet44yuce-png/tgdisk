@@ -37,7 +37,7 @@ Gezgin (T:) → rclone + WinFsp → TgDisk (yalnızca 127.0.0.1) → şifreleme 
 4. Projeyi indirip kurun:
 
 ```powershell
-git clone https://github.com/<kullanıcı>/tgdisk.git
+git clone https://github.com/mehmet44yuce-png/tgdisk.git
 cd tgdisk
 python -m venv .venv
 .venv\Scripts\activate
