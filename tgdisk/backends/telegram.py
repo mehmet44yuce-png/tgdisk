@@ -5,12 +5,14 @@
   diske yazılır (session.enc); parola olmadan oturum dosyası işe yaramaz.
 - Parçalar özel bir kanala belge olarak yüklenir. Belge adları rastgeledir;
   gerçek dosya adları Telegram'a hiç gitmez.
-- Flood-wait (hız sınırı) uyarılarında Telethon otomatik bekler.
+- Flood-wait (hız sınırı) uyarılarında Telethon otomatik bekler; bitiş zamanı
+  wait_until() ile sürücü durumuna ve günlüğe yansır.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Awaitable, Callable
@@ -102,6 +104,13 @@ class TelegramBackend(Backend):
         ch = r.chats[0]
         self.channel_id, self.channel_access_hash = ch.id, ch.access_hash
         return ch.id, ch.access_hash
+
+    def wait_until(self) -> float | None:
+        """Telegram'ın verdiği hız sınırı cezası (flood wait) sürüyorsa bitiş zamanı.
+        Telethon cezayı sessizce bekler; bitiş zamanlarını istek türü başına tutar."""
+        due = max((getattr(self.client, "_flood_waited_requests", None) or {}).values(),
+                  default=0.0)
+        return due if due > time.time() else None
 
     @property
     def peer(self) -> types.InputPeerChannel:

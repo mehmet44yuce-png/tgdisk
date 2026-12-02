@@ -458,6 +458,10 @@ async def cmd_status(args, paths: Paths) -> None:
     n = st.get("pending", 0)
     print(f"Telegram'a gönderilmeyi bekleyen dosya: {n}" if n
           else "Bekleyen yükleme yok, her şey Telegram'da.")
+    wait = st.get("wait_until")
+    if wait and wait > time.time():
+        from .mount import wait_message
+        print(wait_message(wait))
     if "sync_unsent" in st:                      # eşitleme açık
         last = st.get("sync_last")
         print(f"Son eşitleme: {datetime.fromtimestamp(last):%H:%M}" if last

@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -257,9 +258,13 @@ async def run_mount(app: App, say=print, interactive: bool = True) -> None:
                            timeout=10)
     sync_stop = asyncio.Event()
     sync_task = None
+
+    def status() -> dict:
+        return {**app.sync.status(), "wait_until": app.backend.wait_until()}
+
     try:
         await _wait_drive(proc, drive, log_file)
-        _write_status(home, drive, 0, app.sync.status())
+        _write_status(home, drive, 0, status())
         if app.index.sync_enabled:
             # Diğer bilgisayarlarla eşitleme: aynı döngüde, sürücüyü durdurmadan
             sync_task = asyncio.create_task(
@@ -270,10 +275,10 @@ async def run_mount(app: App, say=print, interactive: bool = True) -> None:
         else:
             say(f"{drive} sürücüsü hazır.")
         try:
-            await _watch(proc, rc, say, home, drive, app.sync.status)
+            await _watch(proc, rc, say, home, drive, status)
         except asyncio.CancelledError:
             pass
-        await _drain(proc, rc, say, home, drive, app.sync.status)
+        await _drain(proc, rc, say, home, drive, status)
     finally:
         say("Sürücü kapatılıyor...")
         await _stop_rclone(proc, rc)
@@ -289,6 +294,16 @@ async def run_mount(app: App, say=print, interactive: bool = True) -> None:
         stop_file(home).unlink(missing_ok=True)
         notify_drive_removed(drive)
         say("Kapandı.")
+
+
+def wait_message(until: float) -> str:
+    """Telegram hız sınırı cezası için kullanıcıya gösterilen satır."""
+    when = datetime.fromtimestamp(until)
+    at = f"{when:%H:%M}" if when.date() == datetime.now().date() else f"{when:%d.%m %H:%M}"
+    mins = max(1, round((until - time.time()) / 60))
+    return (f"Telegram yüklemeyi {at}'e kadar bekletiyor (~{mins} dk): kısa sürede çok "
+            "dosya gönderildi. Bekleme bitince kendiliğinden sürer; sık tekrarlanırsa hesap "
+            "kısıtlanabilir, çok sayıda küçük dosyayı paketleyip yükleyin.")
 
 
 async def _wait_drive(proc: subprocess.Popen, drive: str, log_file: Path) -> None:
@@ -311,8 +326,9 @@ async def _stats(rc: httpx.AsyncClient) -> dict | None:
 
 async def _watch(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
                  drive: str, sync_status=lambda: {}) -> None:
-    """Sürücü açıkken: bekleyen yüklemeleri gösterir; `tgdisk stop` isteği gelince döner."""
-    last = 0
+    """Sürücü açıkken: bekleyen yüklemeleri ve Telegram'ın bekletmesini gösterir;
+    `tgdisk stop` isteği gelince döner."""
+    last, told_wait = 0, 0.0
     while proc.poll() is None:
         if stop_file(home).exists():
             stop_file(home).unlink(missing_ok=True)
@@ -325,7 +341,12 @@ async def _watch(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
                 say(f"  Telegram'a gönderilmeyi bekleyen dosya: {n}" if n
                     else "  Bekleyen yükleme yok, her şey Telegram'da.")
                 last = n
-        _write_status(home, drive, last, sync_status())
+        extra = sync_status()
+        wait = extra.get("wait_until")
+        if wait and wait > told_wait + 60:       # yeni ya da uzayan bekletme: bir kez söyle
+            say(f"  {wait_message(wait)}")
+            told_wait = wait
+        _write_status(home, drive, last, extra)
         await asyncio.sleep(2)
     raise MountError("rclone beklenmedik şekilde kapandı; ayrıntı: rclone.log")
 

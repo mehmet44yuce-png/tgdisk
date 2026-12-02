@@ -74,6 +74,10 @@ class Backend(ABC):
         """Son sabitlenen belge."""
         raise NotImplementedError
 
+    def wait_until(self) -> float | None:
+        """Sunucu hız sınırı yüzünden beklenen istek varsa bekleme bitişi (epoch), yoksa None."""
+        return None
+
     async def iter_messages(self) -> AsyncIterator[int]:
         """Kanaldaki tüm parça mesajlarının kimlikleri (kurtarma için)."""
         raise NotImplementedError
