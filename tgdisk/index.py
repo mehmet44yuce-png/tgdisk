@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from .sync import ops as sops
 from .sync.ops import PURGE_DELAY, ROOT_UID as SYNC_ROOT_UID
 
 ROOT_ID = 1
@@ -65,8 +67,7 @@ CREATE TABLE IF NOT EXISTS sync_outbox (
     op_id    TEXT NOT NULL UNIQUE,
     body     TEXT NOT NULL,        -- op (JSON)
     uids     TEXT NOT NULL,        -- yerleşimi bu op'a bağlı düğümler (JSON liste)
-    sent_pos INTEGER,              -- NULL = gönderilmedi
-    created  REAL NOT NULL
+    created  REAL NOT NULL         -- gönderilen satır silinir (kaydı sync_seen'de kalır)
 );
 -- Eşitleme: düğümü ya da üst klasörü henüz gelmemiş uzak op'lar
 CREATE TABLE IF NOT EXISTS sync_pending (
@@ -307,10 +308,16 @@ class Index:
         if self.child(parent_id, name):
             raise AlreadyExists(f"Zaten var: {name}")
         now = time.time()
-        cur = self.db.execute(
-            "INSERT INTO nodes(uid, parent_id, name, is_dir, mtime, ctime) VALUES (?,?,?,1,?,?)",
-            (str(uuid.uuid4()), parent_id, name, now, now))
-        return self.node(cur.lastrowid)
+        with self.transaction():
+            cur = self.db.execute(
+                "INSERT INTO nodes(uid, parent_id, name, is_dir, mtime, ctime) VALUES (?,?,?,1,?,?)",
+                (str(uuid.uuid4()), parent_id, name, now, now))
+            nid = cur.lastrowid
+            dev = self.device_id
+            if dev is not None:
+                self._emit(sops.make_mkdir(dev, self.node(nid), self._uid(parent_id)),
+                           [self.node(nid).uid])
+        return self.node(nid)
 
     def begin_file(self, parent_id: int, name: str, size: int, mtime: float,
                    file_key_wrapped: bytes, blocks_per_part: int) -> Node:
@@ -337,8 +344,14 @@ class Index:
                 if old.is_dir:
                     raise IsADirectory(f"Aynı adda klasör var: {n.name}")
                 self._mark_deleted(old.id, time.time())
+                self._emit_place(old.id)
                 trashed.append(old.id)
             self.db.execute("UPDATE nodes SET state='ready', sha256=? WHERE id=?", (sha256, node_id))
+            dev = self.device_id
+            if dev is not None:
+                done = self.node(node_id)
+                self._emit(sops.make_file(dev, done, self._uid(done.parent_id), self.parts(node_id)),
+                           [done.uid])
             self._touch(n.parent_id)
         return trashed
 
@@ -375,9 +388,11 @@ class Index:
                 if existing.is_dir and self.list_dir(existing.id):
                     raise DirectoryNotEmpty(f"Hedef klasör boş değil: {new_name}")
                 self._mark_deleted(existing.id, time.time())
+                self._emit_place(existing.id)
                 trashed.append(existing.id)
             self.db.execute("UPDATE nodes SET parent_id=?, name=? WHERE id=?",
                             (new_parent_id, new_name, node_id))
+            self._emit_place(node_id)
             self._touch(n.parent_id)
             self._touch(new_parent_id)
         return trashed
@@ -390,6 +405,7 @@ class Index:
             raise DirectoryNotEmpty(f"Klasör boş değil: {n.name}")
         with self.transaction():
             self._mark_deleted(node_id, time.time())
+            self._emit_place(node_id)
             self._touch(n.parent_id)
 
     def restore(self, node_id: int) -> None:
@@ -406,6 +422,7 @@ class Index:
             for nid in self._subtree(node_id):
                 self.db.execute(
                     "UPDATE nodes SET deleted_at=NULL WHERE id=? AND deleted_at=?", (nid, stamp))
+            self._emit_place(node_id)
 
     def trash_children(self, node_id: int) -> list[Node]:
         """Çöpteki bir klasörün, onunla birlikte silinmiş çocukları."""
@@ -432,12 +449,14 @@ class Index:
                 if not overwrite:
                     raise AlreadyExists(f"Hedefte zaten var: {new_name}")
                 self._mark_deleted(existing.id, time.time())
+                self._emit_place(existing.id)
             stamp = n.deleted_at
             for nid in self._subtree(node_id):
                 self.db.execute(
                     "UPDATE nodes SET deleted_at=NULL WHERE id=? AND deleted_at=?", (nid, stamp))
             self.db.execute("UPDATE nodes SET parent_id=?, name=? WHERE id=?",
                             (new_parent_id, new_name, node_id))
+            self._emit_place(node_id)
             self._touch(new_parent_id)
 
     def purge(self, node_ids: list[int] | None = None) -> list[int]:
@@ -453,10 +472,15 @@ class Index:
                         raise IndexError_("Yalnızca çöp kutusundaki kayıtlar kalıcı silinebilir")
                     targets.extend(self._subtree(nid))
             msgs: list[int] = []
+            uids: list[str] = []
             # Önce çocuklar: derinliğe göre tersten sil
             for nid in sorted(set(targets), key=lambda i: -len(self._ancestors(i))):
                 msgs.extend(p.msg_id for p in self.parts(nid))
+                uids.append(self._uid(nid))
                 self.db.execute("DELETE FROM nodes WHERE id=?", (nid,))
+            dev = self.device_id
+            if dev is not None and uids:
+                self._emit(sops.make_purge(dev, uids), [])
             # Eşitlemede diğer bilgisayar kalıcı silmeyi görene kadar parçaları okuyabilsin
             self._queue_orphans(msgs, delay=PURGE_DELAY if self.sync_enabled else 0)
         return msgs
@@ -469,6 +493,52 @@ class Index:
 
     def clear_orphans(self, msg_ids: list[int]) -> None:
         self.db.executemany("DELETE FROM orphan_msgs WHERE msg_id=?", [(m,) for m in msg_ids])
+
+    # ------------------------------------------------------------ eşitleme kutusu
+
+    def outbox(self, limit: int = 500) -> list[tuple[int, dict]]:
+        """Gönderilmemiş yerel op'lar: (seq, op), eskiden yeniye."""
+        rows = self.db.execute(
+            "SELECT seq, body FROM sync_outbox ORDER BY seq LIMIT ?", (limit,)).fetchall()
+        return [(r["seq"], json.loads(r["body"])) for r in rows]
+
+    def unsent_count(self) -> int:
+        return self.db.execute("SELECT COUNT(*) FROM sync_outbox").fetchone()[0]
+
+    def mark_sent(self, items: list[tuple[int, int]]) -> None:
+        """(seq, kanal konumu) çiftleri: op gönderildi. Düğümün rev'i yalnızca daha yeni bir
+        yerel op beklemiyorsa (rev hâlâ bu op'u gösteriyorsa) gerçek konuma çekilir."""
+        with self.transaction():
+            for seq, pos in items:
+                r = self.db.execute("SELECT op_id, body, uids FROM sync_outbox WHERE seq=?",
+                                    (seq,)).fetchone()
+                if r is None:
+                    continue
+                for u in json.loads(r["uids"]):
+                    self.db.execute("UPDATE nodes SET rev=? WHERE uid=? AND rev=?", (pos, u, -seq))
+                self.db.execute("INSERT OR IGNORE INTO sync_seen(op_id, pos, ts) VALUES (?,?,?)",
+                                (r["op_id"], pos, json.loads(r["body"])["ts"]))
+                self.db.execute("DELETE FROM sync_outbox WHERE seq=?", (seq,))
+
+    def _emit(self, op: dict, uids: list[str]) -> None:
+        """Yerel değişikliği (çağıranın işlemi içinde) eşitleme kutusuna yazar; uids düğümlerinin
+        rev'i -seq olur: gönderilene kadar uzak değişiklikler bu düğümlerin yerleşimini ezmez."""
+        if self.device_id is None:
+            return
+        cur = self.db.execute(
+            "INSERT INTO sync_outbox(op_id, body, uids, created) VALUES (?,?,?,?)",
+            (op["id"], json.dumps(op, ensure_ascii=False), json.dumps(uids), time.time()))
+        self.db.executemany("UPDATE nodes SET rev=? WHERE uid=?", [(-cur.lastrowid, u) for u in uids])
+
+    def _emit_place(self, node_id: int) -> None:
+        dev = self.device_id
+        if dev is None:
+            return
+        n = self.node(node_id)
+        self._emit(sops.make_place(dev, n, self._uid(n.parent_id)), [n.uid])
+
+    def _uid(self, node_id: int) -> str:
+        return self.db.execute("SELECT uid FROM nodes WHERE id=?", (node_id,)).fetchone()["uid"]
 
     # ------------------------------------------------------------ iç
 

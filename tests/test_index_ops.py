@@ -3,6 +3,8 @@
 import sqlite3
 import time
 
+import pytest
+
 from tgdisk.index import Index
 from tgdisk.sync.ops import PURGE_DELAY
 
@@ -69,6 +71,83 @@ async def test_purge_immediate_without_sync(disk, tmp_path):
     await disk.rm("/f.txt")
     await disk.empty_trash()
     assert _store_bins(tmp_path) == []
+
+
+@pytest.fixture
+def sdisk(disk):
+    """Eşitlemesi açık disk."""
+    disk.index.set_meta("sync_device", "dev-a")
+    return disk
+
+
+def _ops(index):
+    return [op for _, op in index.outbox()]
+
+
+async def test_each_local_change_emits_one_op(sdisk, tmp_path):
+    idx = sdisk.index
+    (tmp_path / "f").write_bytes(b"x" * (5 * 1024 * 1024))     # 2 parça (4 MiB'lık)
+    a = await sdisk.mkdir("/a")
+    f = await sdisk.put(tmp_path / "f", "/a/x")
+    await sdisk.mv("/a/x", "/a/y")
+    await sdisk.rm("/a/y")
+    await sdisk.restore(f.id)
+    await sdisk.rm("/a/y")
+    await sdisk.empty_trash([f.id])
+    ops = _ops(idx)
+    assert [o["op"] for o in ops] == ["mkdir", "file", "place", "place", "place", "place", "purge"]
+    assert all(o["dev"] == "dev-a" and o["id"] and o["ts"] for o in ops)
+    assert len({o["id"] for o in ops}) == len(ops)
+    mk, fo, mv, rm, rs = ops[:5]
+    assert mk["uid"] == a.uid and mk["parent"] == "root" and mk["name"] == "a"
+    assert fo["uid"] == f.uid and fo["parent"] == a.uid and fo["name"] == "x"
+    assert fo["size"] == 5 * 1024 * 1024 and fo["bpp"] == 4 and fo["sha256"] == f.sha256
+    assert len(fo["parts"]) == 2 and fo["parts"][0][0] == 0 and fo["fk"]
+    assert mv["name"] == "y" and mv["parent"] == a.uid and mv["del"] is None
+    assert rm["del"] is not None and rs["del"] is None
+    assert ops[6]["uids"] == [f.uid]
+
+
+async def test_overwrite_emits_trash_place_then_file(sdisk, tmp_path):
+    (tmp_path / "f").write_bytes(b"1")
+    old = await sdisk.put(tmp_path / "f", "/x")
+    (tmp_path / "f").write_bytes(b"22")
+    new = await sdisk.put(tmp_path / "f", "/x")
+    last2 = _ops(sdisk.index)[-2:]
+    assert [o["op"] for o in last2] == ["place", "file"]
+    assert last2[0]["uid"] == old.uid and last2[0]["del"] is not None and last2[0]["name"] == "x"
+    assert last2[1]["uid"] == new.uid
+
+
+async def test_pending_rev_and_mark_sent(sdisk):
+    idx = sdisk.index
+    a = await sdisk.mkdir("/a")
+    (seq, _), = idx.outbox()
+    assert idx.node(a.id).rev == -seq
+    idx.mark_sent([(seq, 5_000_001)])
+    assert idx.node(a.id).rev == 5_000_001
+    assert idx.unsent_count() == 0 and idx.outbox() == []
+    assert idx.db.execute("SELECT pos FROM sync_seen").fetchone()[0] == 5_000_001
+
+
+async def test_mark_sent_does_not_clobber_newer_pending(sdisk):
+    idx = sdisk.index
+    await sdisk.mkdir("/a")
+    a = idx.resolve("/a")
+    idx.mark_sent([(idx.outbox()[0][0], 1_000_000)])
+    await sdisk.mv("/a", "/b")
+    await sdisk.mv("/b", "/c")
+    (s1, _), (s2, _) = idx.outbox()
+    idx.mark_sent([(s1, 2_000_000)])
+    assert idx.node(a.id).rev == -s2
+    assert idx.unsent_count() == 1
+
+
+async def test_no_outbox_when_sync_disabled(disk):
+    await disk.mkdir("/a")
+    await disk.mv("/a", "/b")
+    assert disk.index.unsent_count() == 0
+    assert disk.index.node(disk.index.resolve("/b").id).rev == 0
 
 
 async def test_reused_node_id_gets_its_own_key(disk, tmp_path):
