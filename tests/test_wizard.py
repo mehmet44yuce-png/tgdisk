@@ -79,13 +79,28 @@ class FakePlatform:
         self.winfsp = winfsp
         self.started = 0
         self.opened = []
+        self.autostart = "off"
+        self.running = False
+        self.install_error = None
 
     def winfsp_installed(self):
         return self.winfsp
 
     def install_winfsp(self):
+        if self.install_error:
+            raise self.install_error
         self.winfsp = True
         return True
+
+    def autostart_state(self, paths):
+        return self.autostart
+
+    def set_autostart(self, paths, on):
+        self.autostart = "on" if on else "off"
+        return self.autostart
+
+    def drive_running(self, paths):
+        return self.running
 
     def start_drive(self, paths):
         self.started += 1
@@ -341,6 +356,120 @@ def test_open_url_only_telegram_site(make):
 def test_finish_before_unlock_is_refused(make):
     w = make()
     assert w.finish(True)["ok"] is False
+
+
+# ------------------------------------------------------------------ kurulu bilgisayar paneli
+
+def _installed_home(w, api_id=7, channel=-1005):
+    """Bu bilgisayar zaten katılmış: kasa + Telegram ayarı var."""
+    vault, master, rk = crypto.create_vault(PAROLA)
+    write_vault(w.paths_, vault)
+    save_config(w.paths_, Config(api_id=api_id, api_hash=API_HASH, channel_id=channel))
+    return master, rk
+
+
+def test_installed_state_reports_drive_autostart_and_remembered(make):
+    w = make()
+    _installed_home(w)
+    w.plat.autostart, w.plat.running = "foreign", True
+    s = w.state()
+    assert s["installed"] is True and s["remembered"] is False
+    assert s["autostart"] == "foreign" and s["running"] is True
+    (w.paths_.home / "master.dpapi").write_bytes(b"x")
+    assert w.state()["remembered"] is True
+
+
+def test_installed_start_now(make):
+    w = make()
+    _installed_home(w)
+    r = w.start_now()
+    assert r["ok"] is False and "parola" in r["error"]           # hatırlanmamış: önce parola
+    (w.paths_.home / "master.dpapi").write_bytes(b"x")
+    assert w.start_now() == {"ok": True, "started": True, "drive": "T:"}
+    assert w.plat.started == 1
+    w.plat.winfsp = False
+    r = w.start_now()
+    assert r["ok"] is False and "WinFsp" in r["error"]
+
+
+def test_installed_start_now_refused_for_trial_folder(make):
+    w = make(default_home=False)
+    _installed_home(w)
+    (w.paths_.home / "master.dpapi").write_bytes(b"x")
+    r = w.start_now()
+    assert r["ok"] is False and "deneme" in r["error"] and w.plat.started == 0
+
+
+def test_installed_set_autostart(make):
+    w = make()
+    _installed_home(w)
+    r = w.set_autostart(True)
+    assert r["ok"] is False and "parola" in r["error"] and w.plat.autostart == "off"
+    (w.paths_.home / "master.dpapi").write_bytes(b"x")
+    assert w.set_autostart(True) == {"ok": True, "autostart": "on"}
+    assert w.set_autostart(False) == {"ok": True, "autostart": "off"}
+
+
+def test_installed_remember_password(make, monkeypatch):
+    import tgdisk.gui.wizard as wz
+    saved = []
+    monkeypatch.setattr(wz, "save_remembered", lambda paths, master, vault: saved.append(master))
+    w = make()
+    master, rk = _installed_home(w)
+    r = w.remember_password("yanlis-parola", False)
+    assert r["ok"] is False and "Parola yanlış" in r["error"] and saved == []
+    assert w.remember_password(PAROLA, False) == {"ok": True}
+    assert w.remember_password(rk, True) == {"ok": True}
+    assert saved == [master, master]
+    log = (w.paths_.home / "kurulum.log").read_text(encoding="utf-8")
+    assert "remember_password" in log and PAROLA not in log and rk not in log
+
+
+def test_installed_panel_refused_before_join(make):
+    w = make()
+    for r in (w.start_now(), w.set_autostart(True), w.remember_password(PAROLA, False),
+              w.show_code()):
+        assert r["ok"] is False and "kurulu değil" in r["error"]
+
+
+def test_show_code_on_installed_pc(make):
+    from tgdisk.setupcode import SetupCode, parse_code
+    w = make()
+    _installed_home(w)
+    r = w.show_code()
+    assert r["ok"] is True and parse_code(r["code"]) == SetupCode(7, API_HASH, -1005)
+    log = (w.paths_.home / "kurulum.log").read_text(encoding="utf-8")
+    assert "show_code ok" in log and r["code"] not in log and API_HASH not in log
+
+
+def test_show_code_refused_for_local_backend(make):
+    w = make()
+    w.paths_.ensure()
+    w.paths_.vault.write_text("{}")
+    save_config(w.paths_, Config(backend="local", local_store="x"))
+    r = w.show_code()
+    assert r["ok"] is False and "Telegram" in r["error"]
+
+
+# ------------------------------------------------------------------ mesajlar
+
+def test_wrong_twofa_from_telegram_has_a_clear_message():
+    from telethon import errors
+    from tgdisk.gui.wizard import user_message
+    assert "parola yanlış" in user_message(errors.PasswordHashInvalidError(request=None))
+
+
+def test_wizard_telegram_does_not_wait_silently_on_flood():
+    from tgdisk.gui.__main__ import _telegram
+    tg = _telegram(Config(api_id=1, api_hash="0" * 32))
+    assert tg.client.flood_sleep_threshold == 60          # uzun bekletme: mesajla söylenir
+
+
+def test_winfsp_download_failure_message(make):
+    w = make(winfsp=False)
+    w.plat.install_error = OSError("ağ yok")
+    r = w.install_winfsp()
+    assert r["ok"] is False and "WinFsp indirilemedi" in r["error"]
 
 
 def test_log_never_contains_secrets(make):

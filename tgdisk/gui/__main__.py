@@ -15,7 +15,9 @@ TITLE = "TgDisk Kurulum Sihirbazı"
 
 def _telegram(cfg: Config):
     from ..backends.telegram import TelegramBackend
-    return TelegramBackend(cfg.api_id, cfg.api_hash, "")
+    # Telegram 1 dakikadan uzun bekletirse sessizce beklemek yerine hata verir; pencere
+    # "yaklaşık N dk sonra yeniden deneyin" der (sürücü hizmeti ise uzun bekletmeyi bekler).
+    return TelegramBackend(cfg.api_id, cfg.api_hash, "", flood_sleep_threshold=60)
 
 
 def _smoke(window, out: Path) -> None:

@@ -499,7 +499,11 @@ def _say_autostart(state: str, started: bool = False) -> None:
 
 
 async def cmd_autostart(args, paths: Paths) -> None:
+    from . import autostart
     from .autostart import disable_autostart, enable_autostart
+    if args.state == "refresh":          # kurulum programı güncellemeden sonra çağırır
+        autostart.refresh_autostart(paths)
+        return
     if args.state == "off":
         if disable_autostart(paths, only_ours=getattr(args, "only_ours", False)):
             print("Otomatik başlatma kapatıldı. Açık sürücüyü kapatmak için: tgdisk stop")
@@ -729,7 +733,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="yalnız bu programın açılış kaydıysa kapat; değilse çıkış kodu 4")
     p.set_defaults(fn=cmd_stop)
     p = sp.add_parser("autostart", help="Windows açılışında sürücüyü gizli başlat")
-    p.add_argument("state", choices=["on", "off"])
+    p.add_argument("state", choices=["on", "off", "refresh"],
+                   help="refresh: kayıt bu programınsa yeni sürüme göre yeniden yaz")
     p.add_argument("--now", action="store_true", help="şimdi de başlat")
     p.add_argument("--only-ours", action="store_true",
                    help="off: yalnız bu programın kaydıysa sil (kaldırıcı için)")

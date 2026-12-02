@@ -11,9 +11,14 @@ import base64
 import binascii
 import hashlib
 import json
+import re
+import unicodedata
 from dataclasses import dataclass
 
 PREFIX = "TGD1-"
+# sağlama hep 8 onaltılık karakter: koddan sonra boşluksuz gelen metin ("...1234teşekkürler")
+# sağlamaya karışmasın
+_CODE_RE = re.compile(r"TGD1-[A-Za-z0-9_-]+-[0-9a-f]{8}")
 _BAD = ("Kurulum kodu eksik ya da hatalı kopyalanmış. Asıl bilgisayarda "
         "'tgdisk kurulum-kodu' ile yeniden alın.")
 _HEX = set("0123456789abcdef")
@@ -52,10 +57,15 @@ def make_code(api_id: int, api_hash: str, channel_id: int | None) -> str:
 
 
 def parse_code(text: str) -> SetupCode:
-    s = "".join(ch for ch in str(text) if not ch.isspace() and ch not in "\"'<>")
-    if not s.startswith(PREFIX):
+    # E-posta / telefon yapıştırmasının bıraktıklarını at: boşluk, satır sonu, görünmez
+    # biçim karakterleri (BOM, sıfır genişlikli boşluk, yumuşak tire); sonra kodu metnin
+    # içinden çıkar (tırnak, nokta, "Kodum: ..." gibi çevre metin kalır).
+    s = "".join(ch for ch in str(text)
+                if not ch.isspace() and unicodedata.category(ch) != "Cf")
+    m = _CODE_RE.search(s)
+    if not m:
         raise SetupCodeError(_BAD)
-    body, sep, check = s[len(PREFIX):].rpartition("-")
+    body, sep, check = m.group(0)[len(PREFIX):].rpartition("-")
     if not sep or not body:
         raise SetupCodeError(_BAD)
     try:

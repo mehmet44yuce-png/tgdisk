@@ -20,7 +20,22 @@ def test_pasted_with_noise_is_accepted():
     assert parse_code(f"<{c}>") == SetupCode(42, "0123456789abcdef" * 2, None)
 
 
-@pytest.mark.parametrize("bad", ["", "TGD2-abc-00000000", "merhaba", "TGD1-", "TGD1-abc"])
+@pytest.mark.parametrize("wrap", [
+    "“{}”", "‘{}’", "{}.", "Kodum: {} teşekkürler", "`{}`", "﻿{}",
+    "{}​", "({})",
+])
+def test_paste_damage_from_mail_and_phones_is_tolerated(wrap):
+    c = make_code(42, "0123456789abcdef" * 2, -77)
+    assert parse_code(wrap.format(c)) == SetupCode(42, "0123456789abcdef" * 2, -77)
+
+
+def test_invisible_chars_inside_code_are_ignored():
+    c = make_code(42, "0123456789abcdef" * 2, -77)
+    damaged = c[:12] + "­" + c[12:20] + "​" + c[20:]
+    assert parse_code(damaged).api_id == 42
+
+
+@pytest.mark.parametrize("bad",["", "TGD2-abc-00000000", "merhaba", "TGD1-", "TGD1-abc"])
 def test_garbage_rejected(bad):
     with pytest.raises(SetupCodeError, match="Kurulum kodu"):
         parse_code(bad)

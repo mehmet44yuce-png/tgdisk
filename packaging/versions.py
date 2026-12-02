@@ -13,10 +13,8 @@ RCLONE_ZIP_SHA256 = "8b4fd2737ade4e70c057ef4a49deb7cffe94b0fb9d7587c189d149823f2
 RCLONE_LICENSE_URL = f"https://raw.githubusercontent.com/rclone/rclone/{RCLONE_VERSION}/COPYING"
 RCLONE_LICENSE_SHA256 = "8cd2e9e750b90a04b7d82dbbca3930c696ae0309d7c10464f90a44f45754cd04"
 
-WINFSP_VERSION = "2.2.26323"
-WINFSP_MSI_URL = ("https://github.com/winfsp/winfsp/releases/download/v2.2/"
-                  f"winfsp-{WINFSP_VERSION}.msi")
-WINFSP_MSI_SHA256 = "36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19"
+# WinFsp: program da (sihirbazın "WinFsp'i kur" düğmesi) indirdiği için değerler pakette
+from tgdisk.thirdparty import WINFSP_MSI_SHA256, WINFSP_MSI_URL, WINFSP_VERSION  # noqa: F401,E402
 
 # Microsoft'un sabit Evergreen önyükleyici bağlantısı (dosya Microsoft imzalı)
 WEBVIEW2_BOOTSTRAPPER_URL = "https://go.microsoft.com/fwlink/p/?LinkId=2124703"

@@ -100,6 +100,29 @@ def test_iss_verifies_winfsp_download():
     assert "{app}\\winfsp.msi" in iss                          # sihirbazın "WinFsp'i kur" düğmesi
 
 
+def test_iss_tells_user_before_waiting_for_drive_to_stop():
+    code = _section(_iss(), "Code")
+    prep = re.search(r"function PrepareToInstall.*?^end;", code, re.M | re.S).group(0)
+    assert "bekleyen yüklemeler bitince" in prep
+    assert prep.index("bekleyen yüklemeler bitince") < prep.index("'stop --only-ours'")
+    un = re.search(r"function InitializeUninstall.*?^end;", code, re.M | re.S).group(0)
+    assert "'status --quiet'" in un and "bekleyen yüklemeler bitince" in un
+
+
+def test_iss_refreshes_own_autostart_after_update():
+    run = _section(_iss(), "Run")
+    line = next(l for l in run.splitlines() if "autostart refresh" in l)
+    assert "runhidden" in line and "waituntilterminated" in line
+
+
+def test_iss_opens_wizard_unless_drive_was_restarted():
+    iss = _iss()
+    wiz = next(l for l in _section(iss, "Run").splitlines() if "TgDisk-Sihirbaz.exe" in l)
+    assert "Check: ShouldOpenWizard" in wiz
+    fn = re.search(r"function ShouldOpenWizard.*?^end;", iss, re.M | re.S).group(0)
+    assert "not DriveWasRunning" in fn and "vault.json" not in fn
+
+
 def test_version_matches_pyproject():
     import tgdisk
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")

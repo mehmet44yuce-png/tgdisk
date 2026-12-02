@@ -59,7 +59,9 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Name: "{autoprograms}\TgDisk Kurulum Sihirbazı"; Filename: "{app}\TgDisk-Sihirbaz.exe"
 
 [Run]
-Filename: "{app}\TgDisk-Sihirbaz.exe"; Description: "TgDisk Kurulum Sihirbazı'nı aç"; Flags: postinstall nowait skipifsilent; Check: NeedsWizard
+; açılış kaydı bu programınsa yeni sürüme göre yeniden yazılır (yoksa / başkasınınsa dokunulmaz)
+Filename: "{app}\tgdisk.exe"; Parameters: "autostart refresh"; Flags: runhidden waituntilterminated
+Filename: "{app}\TgDisk-Sihirbaz.exe"; Description: "TgDisk Kurulum Sihirbazı'nı aç"; Flags: postinstall nowait skipifsilent; Check: ShouldOpenWizard
 Filename: "{app}\tgdisk.exe"; Parameters: "start"; Flags: runhidden waituntilterminated; Check: WasDriveRunning
 
 [UninstallRun]
@@ -99,10 +101,11 @@ begin
             HasVersion(HKCU, 'Software\Microsoft\EdgeUpdate\Clients\' + WebView2Guid);
 end;
 
-function NeedsWizard: Boolean;
+function ShouldOpenWizard: Boolean;
 begin
-  { kasa yoksa bu bilgisayar henüz katılmamış: bitişte sihirbazı aç }
-  Result := not FileExists(ExpandConstant('{localappdata}\TgDisk\vault.json'));
+  { ilk kurulumda katılma adımları, kurulu bilgisayarda sürücü durumu ve ayarları gösterilir;
+    güncellemede açık sürücü zaten yeniden başlatılıyorsa sihirbaz açılmaz }
+  Result := not DriveWasRunning;
 end;
 
 function WasDriveRunning: Boolean;
@@ -127,6 +130,9 @@ begin
   begin
     if Exec(ExpandConstant('{app}\tgdisk.exe'), 'status --quiet', '', SW_HIDE, ewWaitUntilTerminated, Rc) and (Rc = 0) then
     begin
+      { kullanıcı kurulumun neden beklediğini bilsin: bekleyen yüklemeler bitince devam eder }
+      SuppressibleMsgBox('T: sürücüsü kapatılacak; bekleyen yüklemeler bitince kurulum devam ' +
+        'edecek. Bu birkaç dakika sürebilir.', mbInformation, MB_OK, IDOK);
       { yalnız bu kurulumun sürücüsü kapatılır; başka kurulumunki (çıkış 4) açık kalır }
       DriveWasRunning := Exec(ExpandConstant('{app}\tgdisk.exe'), 'stop --only-ours', '', SW_HIDE,
         ewWaitUntilTerminated, Rc) and (Rc = 0);
@@ -188,6 +194,17 @@ begin
       ewWaitUntilTerminated, Rc) then
       Log('WinFsp kurulumu başlatılamadı ya da izin verilmedi');
   end;
+end;
+
+function InitializeUninstall: Boolean;
+var
+  Rc: Integer;
+begin
+  Result := True;
+  { kaldırma, açık sürücünün bekleyen yüklemelerini bitirmesini bekler: önceden söylenir }
+  if Exec(ExpandConstant('{app}\tgdisk.exe'), 'status --quiet', '', SW_HIDE, ewWaitUntilTerminated, Rc) and (Rc = 0) then
+    SuppressibleMsgBox('T: sürücüsü kapatılacak; bekleyen yüklemeler bitince kaldırma devam ' +
+      'edecek. Bu birkaç dakika sürebilir.', mbInformation, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

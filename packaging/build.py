@@ -28,6 +28,7 @@ WORK = ROOT / "build"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT))            # tgdisk bu kaynak ağacından (versions onu kullanır)
 import versions as V  # noqa: E402
 
 
@@ -128,7 +129,6 @@ def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description="TgDisk kurulum dosyasını üretir")
     ap.add_argument("--no-installer", action="store_true", help="yalnız dist/TgDisk/")
     args = ap.parse_args(argv)
-    sys.path.insert(0, str(ROOT))
     from tgdisk import __version__
     app = build_app()
     print(f"Paket: {app}")

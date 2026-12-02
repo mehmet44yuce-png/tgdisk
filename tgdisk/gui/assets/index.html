@@ -21,29 +21,51 @@
 <main>
   <!-- 1 -->
   <section data-page="baslangic" data-name="Başlangıç">
-    <h1>Aynı dosyalar, bu bilgisayarda da</h1>
-    <p>Asıl bilgisayarınızdaki TgDisk dosyaları bu bilgisayarda da <b>T:</b> sürücüsü olarak
-      açılır. Bir bilgisayarda yaptığınız değişiklik diğerinde de görünür.</p>
-    <p>Gerekenler: asıl bilgisayarınız, Telegram yüklü telefonunuz ve TgDisk parolanız.</p>
+    <h1 id="start-title">Aynı dosyalar, bu bilgisayarda da</h1>
+    <div id="join-intro">
+      <p>Asıl bilgisayarınızdaki TgDisk dosyaları bu bilgisayarda da <b>T:</b> sürücüsü olarak
+        açılır. Bir bilgisayarda yaptığınız değişiklik diğerinde de görünür.</p>
+      <p>Gerekenler: asıl bilgisayarınız, Telegram yüklü telefonunuz ve TgDisk parolanız.</p>
+    </div>
+    <div class="installed" id="installed-panel" hidden>
+      <p id="drive-status"></p>
+      <div id="remember-box" hidden>
+        <p>Sürücü açılırken parola sorulmasın diye TgDisk parolanızı bir kez girin.</p>
+        <label for="remember-pw">TgDisk parolası</label>
+        <input id="remember-pw" type="password" autocomplete="off">
+        <p><button type="button" class="secondary" id="remember-btn">Parolayı hatırla</button></p>
+      </div>
+      <p><button type="button" class="secondary" id="start-now" hidden></button></p>
+      <label class="check" id="autostart-installed-row">
+        <input type="checkbox" id="autostart-installed">
+        <span>T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
+      </label>
+      <p class="muted" id="autostart-foreign" hidden>Windows açılışı başka bir TgDisk kurulumunu
+        başlatıyor; buradan değiştirilmez.</p>
+      <p><button type="button" class="link" id="show-code">Kurulum kodunu göster</button>
+        (başka bir bilgisayarı eklemek için)</p>
+      <textarea id="code-out" rows="3" readonly spellcheck="false" hidden></textarea>
+      <p class="muted" id="code-out-note" hidden>Kodu kopyalayıp kendinize gönderin (ör. e-posta),
+        diğer bilgisayardaki sihirbaza yapıştırın. Kod hesabınıza ve dosyalarınıza erişim vermez.</p>
+    </div>
     <div class="note">
       <p>TgDisk için ayrı bir Telegram hesabı kullanmanız önerilir. Önemli dosyalarınızın
         başka bir kopyasını da her zaman saklayın.</p>
     </div>
     <p class="warn" id="winfsp-note" hidden>Bu bilgisayarda sürücü bileşeni (WinFsp) bulunamadı.
       Kurulumun sonunda kurmanız istenecek.</p>
-    <div class="note stop" id="installed-note" hidden>
-      <p>Bu bilgisayarda TgDisk zaten kurulu. Sihirbazı kapatabilirsiniz; T: sürücüsü
-        Windows açılışında kendiliğinden gelir.</p>
-    </div>
+    <p class="busy" id="start-busy" hidden>WinFsp kuruluyor. Windows izin isterse
+      <b>Evet</b>'e basın.</p>
     <p class="error" role="alert"></p>
   </section>
 
   <!-- 2 -->
   <section data-page="kod" data-name="Kurulum kodu" hidden>
     <h1>Kurulum kodunu yapıştırın</h1>
-    <p>Asıl bilgisayarda bir komut penceresi açıp şunu yazın:</p>
+    <p>Asıl bilgisayarda <b>TgDisk Kurulum Sihirbazı</b>'nı açıp <b>Kurulum kodunu göster</b>'e
+      basın. Orada sihirbaz yoksa bir komut penceresinde şunu yazın:</p>
     <p class="command">tgdisk kurulum-kodu</p>
-    <p>Çıkan <b>TGD1-</b> ile başlayan kodu kendinize gönderin (ör. e-posta) ve buraya
+    <p><b>TGD1-</b> ile başlayan kodu kendinize gönderin (ör. e-posta) ve buraya
       yapıştırın.</p>
     <label for="code">Kurulum kodu</label>
     <textarea id="code" rows="3" spellcheck="false" autocomplete="off"

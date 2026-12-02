@@ -62,8 +62,37 @@ def test_smoke_opens_hidden_window_and_reaches_python(tmp_path):
     assert "state ok" in (tmp_path / "h" / "kurulum.log").read_text(encoding="utf-8")
 
 
+def test_hidden_rows_really_hide():
+    """label.check (display:flex) hidden özniteliğini ezmesin: başka kurulumun açılış kaydı
+    varken ve deneme klasöründe 'Windows açılışında' kutusu görünmemeli."""
+    css = (ASSETS / "style.css").read_text(encoding="utf-8")
+    assert re.search(r"\[hidden\]\s*\{\s*display:\s*none\s*!important;?\s*\}", css)
+    html = (ASSETS / "index.html").read_text(encoding="utf-8")
+    assert re.search(r'<label class="check" id="autostart-installed-row"', html)
+
+
+def test_channel_page_can_go_back_and_retry():
+    js = _js()
+    back = re.search(r"const prev = \{([^}]*)\}", js).group(1)
+    assert re.search(r'kanal:\s*"giris"', back)               # yanlış hesap: girişe dön
+    visible = re.search(r'\$\("back"\)\.hidden = !\[([^\]]*)\]', js).group(1)
+    assert '"kanal"' in visible
+    assert "Yeniden dene" in js                                # kanal listesi alınamadıysa
+
+
+def test_installed_panel_offers_actions():
+    html = (ASSETS / "index.html").read_text(encoding="utf-8")
+    for el in ("installed-panel", "start-now", "autostart-installed", "remember-box",
+               "remember-pw", "show-code", "code-out"):
+        assert f'id="{el}"' in html, el
+    js = _js()
+    for fn in ("start_now", "set_autostart", "remember_password", "show_code"):
+        assert f"api().{fn}(" in js, fn
+
+
 def test_human_steps_are_told_on_screen():
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
+    assert "Kurulum kodunu göster" in html                   # asıl bilgisayarda sihirbazla
     assert "tgdisk kurulum-kodu" in html                     # asıl bilgisayarda ne yazılacak
     assert "Masaüstü cihazı bağla" in html                   # QR'ı telefonda nerede okutacak
     assert "ayrı bir Telegram hesabı" in html                # güvenlik hatırlatması

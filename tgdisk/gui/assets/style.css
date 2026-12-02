@@ -14,6 +14,9 @@
 
 * { box-sizing: border-box; }
 
+/* display: flex gibi kurallar hidden özniteliğini ezmesin */
+[hidden] { display: none !important; }
+
 html, body {
   margin: 0;
   height: 100%;
@@ -135,6 +138,12 @@ input:focus, textarea:focus { outline: 2px solid var(--brass); outline-offset: 1
 
 .note p { margin: 0; }
 .note.stop { border-left-color: var(--brass); }
+
+/* kurulu bilgisayar: sürücünün durumu ve ayarları */
+.installed { margin: 8px 0 16px; }
+.installed #drive-status { font-weight: 600; color: var(--vault); }
+.installed .check { margin: 12px 0 4px; }
+.installed #code-out { margin-top: 6px; font-family: Consolas, monospace; font-size: 13px; }
 
 .warn { color: var(--brass-dark); font-weight: 600; }
 .error { color: var(--error); font-weight: 600; min-height: 1.5em; }

@@ -93,10 +93,17 @@ class TelegramBackend(Backend):
                     raise BackendError("QR ile giriş zaman aşımına uğradı")
                 await qr.recreate()
             except errors.SessionPasswordNeededError:
-                pw = password()
-                if inspect.isawaitable(pw):
-                    pw = await pw
-                await self.client.sign_in(password=pw)
+                # telefonla girişteki gibi: yanlış iki adımlı parolada 3 kez sorar
+                for attempt in range(3):
+                    pw = password()
+                    if inspect.isawaitable(pw):
+                        pw = await pw
+                    try:
+                        await self.client.sign_in(password=pw)
+                        break
+                    except errors.PasswordHashInvalidError:
+                        if attempt == 2:
+                            raise
                 break
         self._save_session()
         me = await self.client.get_me()

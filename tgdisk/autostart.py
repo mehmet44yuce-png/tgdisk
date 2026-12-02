@@ -7,6 +7,7 @@ gösteriyorsa dokunmaz. `tgdisk autostart on` açık komut olduğu için zorla y
 
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -78,6 +79,16 @@ def _write_run(command: str) -> None:
         winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, command)
 
 
+_RUN_RE = re.compile(r'sh\.Run\("((?:[^"]|"")*)"', re.IGNORECASE)
+
+
+def _vbs_command(text: str) -> str | None:
+    """VBS'teki sh.Run("...") komutu (çift tırnaklar çözülmüş). Açıklama satırları ve
+    biçim sürümden sürüme değişebilir; sahiplik yalnız başlatılan komuta bakar."""
+    m = _RUN_RE.search(text)
+    return m.group(1).replace('""', '"') if m else None
+
+
 def is_ours(paths: Paths) -> bool:
     target = current_target()
     if target is None:
@@ -85,9 +96,28 @@ def is_ours(paths: Paths) -> bool:
     vbs = paths.home / VBS_NAME
     if str(vbs).lower() not in target.lower():
         return False
-    from .mount import autostart_vbs
     text = _read_vbs(vbs)
-    return text is not None and autostart_vbs(our_command()) in text
+    if text is None:
+        return False
+    cmd = _vbs_command(text)
+    return cmd is not None and cmd.strip().lower() == our_command().strip().lower()
+
+
+def autostart_state(paths: Paths) -> str:
+    """"off": kayıt yok; "on": kayıt bu programın; "foreign": başka bir kurulumun."""
+    if current_target() is None:
+        return "off"
+    return "on" if is_ours(paths) else "foreign"
+
+
+def refresh_autostart(paths: Paths) -> bool:
+    """Kurulum programı güncellemeden sonra: kayıt varsa ve bu programınsa VBS'i ve kaydı
+    yeniden yazar (yeni biçim). Kapalıysa açmaz, başkasınınsa dokunmaz."""
+    _require_windows()
+    if autostart_state(paths) != "on":
+        return False
+    enable_autostart(paths, start_now=False)
+    return True
 
 
 def _launch_vbs(vbs: Path) -> None:

@@ -30,7 +30,7 @@ function show(name) {
   $("band-step").textContent = `Adım ${current + 1} / ${pages.length}: ${pages[current].dataset.name}`;
   $("next").textContent = NEXT_LABEL[name];
   $("next").hidden = name === "giris";
-  $("back").hidden = !["kod", "giris", "parola"].includes(name);
+  $("back").hidden = !["kod", "giris", "kanal", "parola"].includes(name);
   $("extra").hidden = true;
   setError("");
   const first = pages[current].querySelector("input, textarea");
@@ -65,12 +65,81 @@ async function init() {
   info = r;
   $("winfsp-note").hidden = r.winfsp;
   $("autostart-row").hidden = !r.default_home;
-  if (r.installed) {
-    $("installed-note").hidden = false;
-    $("next").textContent = "Kapat";
-    $("next").dataset.close = "1";
-  }
+  if (r.installed) renderInstalled(r);
 }
+
+// ------------------------------------------------------------ kurulu bilgisayar
+
+function renderInstalled(r) {
+  const drive = r.drive || "T:";
+  $("start-title").textContent = "TgDisk bu bilgisayarda kurulu";
+  $("join-intro").hidden = true;
+  $("winfsp-note").hidden = true;
+  $("installed-panel").hidden = false;
+  $("next").textContent = "Kapat";
+  $("next").dataset.close = "1";
+  $("drive-status").textContent = r.running ? `${drive} sürücüsü açık.`
+    : `${drive} sürücüsü şu an kapalı.`;
+  $("start-now").textContent = `${drive} sürücüsünü şimdi aç`;
+  $("start-now").hidden = r.running || !r.default_home || !r.remembered;
+  $("autostart-installed-row").hidden = !r.default_home || r.autostart === "foreign";
+  $("autostart-installed").checked = r.autostart === "on";
+  $("autostart-foreign").hidden = !r.default_home || r.autostart !== "foreign";
+  $("remember-box").hidden = r.remembered;
+  const extra = $("extra");
+  extra.hidden = r.winfsp || !r.default_home;
+  extra.textContent = "WinFsp'i kur";
+  extra.onclick = async () => {
+    $("start-busy").hidden = false;
+    try {
+      const w = await call(() => api().install_winfsp());
+      if (w && !w.winfsp) setError("WinFsp kurulamadı. Windows izin penceresinde Evet'e " +
+        "bastığınızdan emin olup yeniden deneyin.");
+    } finally {
+      $("start-busy").hidden = true;
+    }
+    refreshInstalled();
+  };
+}
+
+async function refreshInstalled() {
+  const r = await api().state();
+  if (r.ok) { info = r; renderInstalled(r); }
+}
+
+$("start-now").addEventListener("click", async () => {
+  const r = await call(() => api().start_now());
+  if (!r) return;
+  $("start-now").hidden = true;
+  if (!r.started) { refreshInstalled(); return; }
+  $("drive-status").textContent = `${r.drive} sürücüsü açılıyor...`;
+  waitForDrive(r.drive, 0, $("drive-status"));
+});
+
+$("autostart-installed").addEventListener("change", async () => {
+  const box = $("autostart-installed");
+  const r = await call(() => api().set_autostart(box.checked));
+  if (!r) { box.checked = !box.checked; return; }
+  refreshInstalled();
+});
+
+$("remember-btn").addEventListener("click", async () => {
+  const pw = $("remember-pw").value;
+  if (!pw) { setError("Parolayı yazın."); return; }
+  if (await call(() => api().remember_password(pw, false))) {
+    $("remember-pw").value = "";
+    refreshInstalled();
+  }
+});
+
+$("show-code").addEventListener("click", async () => {
+  const r = await call(() => api().show_code());
+  if (!r) return;
+  $("code-out").value = r.code;
+  $("code-out").hidden = false;
+  $("code-out-note").hidden = false;
+  $("code-out").select();
+});
 
 // ------------------------------------------------------------ kurulum kodu
 
@@ -180,7 +249,13 @@ async function enterChannels() {
   const box = $("channels");
   box.textContent = "";
   const r = await call(() => api().channels());
-  if (!r) return;
+  if (!r) {
+    const extra = $("extra");             // ağ hatası: girişi baştan yapmadan yeniden dene
+    extra.textContent = "Yeniden dene";
+    extra.hidden = false;
+    extra.onclick = enterChannels;
+    return;
+  }
   selectedChannel = r.selected;
   for (const ch of r.channels) {
     const label = document.createElement("label");
@@ -244,7 +319,7 @@ function renderDone() {
   if (r.started) {
     $("done-title").textContent = "Kurulum tamam";
     $("done-status").textContent = `${r.drive} sürücüsü hazırlanıyor...`;
-    waitForDrive(r.drive, 0);
+    waitForDrive(r.drive, 0, $("done-status"));
   } else if (r.warning && r.warning.includes("WinFsp")) {
     $("done-status").textContent = "Dosyalarınız bu bilgisayara bağlandı. Sürücünün " +
       "açılması için bir bileşen daha gerekiyor.";
@@ -256,10 +331,10 @@ function renderDone() {
   }
 }
 
-async function waitForDrive(drive, tries) {
+async function waitForDrive(drive, tries, status) {
   const r = await api().drive_ready();
   if (r.ok && r.ready) {
-    $("done-status").textContent = `${drive} hazır. Dosyalarınızı Gezgin'de açabilirsiniz.`;
+    status.textContent = `${drive} hazır. Dosyalarınızı Gezgin'de açabilirsiniz.`;
     const extra = $("extra");
     extra.textContent = "Gezgin'de aç";
     extra.hidden = false;
@@ -267,11 +342,11 @@ async function waitForDrive(drive, tries) {
     return;
   }
   if (tries >= 45) {
-    $("done-status").textContent = `${drive} henüz görünmedi. Biraz sonra Gezgin'de ` +
+    status.textContent = `${drive} henüz görünmedi. Biraz sonra Gezgin'de ` +
       "Bu bilgisayar altında görünür; görünmezse bilgisayarı yeniden başlatın.";
     return;
   }
-  setTimeout(() => waitForDrive(drive, tries + 1), 2000);
+  setTimeout(() => waitForDrive(drive, tries + 1, status), 2000);
 }
 
 async function installWinfsp() {
@@ -305,9 +380,11 @@ $("next").addEventListener("click", () => {
 });
 
 $("back").addEventListener("click", () => {
-  const prev = { kod: "baslangic", giris: "kod", parola: "kanal" }[page()];
-  if (page() === "giris") api().cancel();
+  // kanal → giriş: yanlış hesapla girildiyse oturum kapatılır, giriş baştan yapılır
+  const prev = { kod: "baslangic", giris: "kod", kanal: "giris", parola: "kanal" }[page()];
+  if (page() === "giris" || page() === "kanal") api().cancel();
   if (prev === "kanal") enterChannels();
+  else if (prev === "giris") { show("giris"); selectTab("qr"); }
   else show(prev);
 });
 

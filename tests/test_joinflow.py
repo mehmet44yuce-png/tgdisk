@@ -183,6 +183,30 @@ class _FakeClient:
         return types.User(id=1, first_name="Ali")
 
 
+class _Fake2FAClient(_FakeClient):
+    async def sign_in(self, password=None):
+        if password != "dogru":
+            raise errors.PasswordHashInvalidError(request=None)
+        self.signed = password
+
+
+def test_login_qr_asks_again_after_wrong_twofa():
+    from tgdisk.backends.telegram import TelegramBackend
+    tg = TelegramBackend(1, "0" * 32, "")
+    tg.client = _Fake2FAClient()
+    answers = iter(["yanlis", "dogru"])
+    name = asyncio.run(tg.login_qr(show_url=lambda u: None, password=lambda: next(answers)))
+    assert name == "Ali" and tg.client.signed == "dogru"
+
+
+def test_login_qr_gives_up_after_three_wrong_twofa():
+    from tgdisk.backends.telegram import TelegramBackend
+    tg = TelegramBackend(1, "0" * 32, "")
+    tg.client = _Fake2FAClient()
+    with pytest.raises(errors.PasswordHashInvalidError):
+        asyncio.run(tg.login_qr(show_url=lambda u: None, password=lambda: "yanlis"))
+
+
 def test_login_qr_awaits_async_password():
     from tgdisk.backends.telegram import TelegramBackend
     tg = TelegramBackend(1, "0" * 32, "")

@@ -152,6 +152,52 @@ def test_stop_only_ours_stops_own_drive(tmp_path, monkeypatch):
     assert (tmp_path / "mount.stop").exists()
 
 
+def test_own_vbs_from_older_version_still_counts_as_ours(tmp_path, monkeypatch):
+    """Gelecek sürüm VBS'teki açıklama satırlarını değiştirse de komut aynıysa kayıt bizimdir."""
+    monkeypatch.setattr(autostart.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(autostart.sys, "executable", r"C:\P\TgDisk\TgDisk-Sihirbaz.exe")
+    vbs = tmp_path / "tgdisk-mount.vbs"
+    old = ("' eski sürümün açıklaması\r\nDim sh, rc\r\nSet sh = CreateObject(\"WScript.Shell\")\r\n"
+           'rc = sh.Run("""C:\\P\\TgDisk\\tgdisk.exe"" mount --background", 0, True)\r\n'
+           "WScript.Quit rc\r\n")
+    autostart.write_vbs(vbs, old)
+    _fake_registry(monkeypatch, f'wscript.exe //B //Nologo "{vbs}"')
+    assert autostart.is_ours(Paths(tmp_path)) is True
+    vbs.write_bytes(old.replace("C:\\P\\TgDisk", "C:\\dev").encode("cp1254"))
+    assert autostart.is_ours(Paths(tmp_path)) is False
+
+
+def test_refresh_rewrites_only_existing_own_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(autostart.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(autostart.sys, "executable", r"C:\P\TgDisk\tgdisk.exe")
+    reg = _fake_registry(monkeypatch, None)
+    assert autostart.refresh_autostart(Paths(tmp_path)) is False      # kapalı: açmaz
+    assert reg["writes"] == 0
+    autostart.enable_autostart(Paths(tmp_path), start_now=False)
+    assert autostart.refresh_autostart(Paths(tmp_path)) is True
+    assert reg["writes"] == 2
+    reg["value"] = r'wscript.exe //B //Nologo "C:\baska\tgdisk-mount.vbs"'
+    assert autostart.refresh_autostart(Paths(tmp_path)) is False      # başkasının: dokunmaz
+    assert reg["writes"] == 2
+
+
+def test_autostart_state(tmp_path, monkeypatch):
+    reg = _fake_registry(monkeypatch, None)
+    assert autostart.autostart_state(Paths(tmp_path)) == "off"
+    autostart.enable_autostart(Paths(tmp_path), start_now=False)
+    assert autostart.autostart_state(Paths(tmp_path)) == "on"
+    reg["value"] = r'wscript.exe //B //Nologo "C:\baska\tgdisk-mount.vbs"'
+    assert autostart.autostart_state(Paths(tmp_path)) == "foreign"
+
+
+def test_cli_autostart_refresh(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(autostart, "refresh_autostart", lambda paths: called.append(paths.home))
+    monkeypatch.setattr(autostart.sys, "platform", "win32")
+    cli.main(["--home", str(tmp_path), "autostart", "refresh"])
+    assert called == [tmp_path]
+
+
 # ------------------------------------------------------------------ rclone yanında
 
 def test_find_rclone_next_to_frozen_exe(tmp_path, monkeypatch):

@@ -20,12 +20,14 @@ from datetime import datetime
 from typing import Any, Callable
 
 from .. import __version__, crypto
-from ..app import AppError
+from ..app import AppError, read_vault
+from ..autostart import has_remembered_key
 from ..backends.base import BackendError
 from ..config import Config, Paths, load_config
 from ..joinflow import (Channel, check_fresh, finish_join, is_default_home, join_from_backend,
                         list_channels, preferred_index, use_channel)
-from ..setupcode import SetupCodeError, parse_code, validate_api
+from ..remember import save_remembered
+from ..setupcode import SetupCodeError, make_code, parse_code, validate_api
 
 EVENT_TIMEOUT = 120.0          # Telegram'ın bir sonraki isteği için en uzun bekleme (sn)
 TELEGRAM_SITE = "https://my.telegram.org"
@@ -51,6 +53,8 @@ def user_message(e: BaseException) -> str:
         "ApiIdInvalidError": ("API bilgileri geçersiz. Asıl bilgisayarda kurulum kodunu "
                               "yeniden alın."),
         "PhoneCodeExpiredError": "Kodun süresi doldu. Telefonla girişi baştan yapın.",
+        "PasswordHashInvalidError": ("İki adımlı doğrulama: parola yanlış (3 deneme bitti). "
+                                     "Girişi baştan yapın."),
         "AuthKeyUnregisteredError": "Telegram oturumu kapandı. Girişi baştan yapın.",
     }
     if name in known:
@@ -222,9 +226,20 @@ class Wizard:
 
     @_step
     def state(self) -> dict:
-        return {"ok": True, "installed": self._installed(),
-                "winfsp": bool(self._plat.winfsp_installed()), "version": __version__,
-                "default_home": is_default_home(self._paths)}
+        installed = self._installed()
+        out = {"ok": True, "installed": installed,
+               "winfsp": bool(self._plat.winfsp_installed()), "version": __version__,
+               "default_home": is_default_home(self._paths),
+               "remembered": has_remembered_key(self._paths), "autostart": "off",
+               "running": False}
+        if installed:
+            out["autostart"] = self._plat.autostart_state(self._paths)
+            out["running"] = bool(self._plat.drive_running(self._paths))
+            try:
+                out["drive"] = load_config(self._paths).mount_drive
+            except (OSError, ValueError):       # yarım kurulum: ayar dosyası yok / bozuk
+                out["drive"] = Config().mount_drive
+        return out
 
     @_step
     def set_code(self, code: str) -> dict:
@@ -390,7 +405,67 @@ class Wizard:
 
     @_step
     def install_winfsp(self) -> dict:
-        return {"ok": True, "winfsp": bool(self._plat.install_winfsp())}
+        try:
+            ok = self._plat.install_winfsp()
+        except OSError:
+            raise WizardError("WinFsp indirilemedi. İnternet bağlantısını kontrol edip "
+                              "yeniden deneyin.") from None
+        return {"ok": True, "winfsp": bool(ok)}
+
+    # ------------------------------------------------------------ kurulu bilgisayar paneli
+
+    def _require_installed(self) -> None:
+        if not self._installed():
+            raise WizardError("TgDisk bu bilgisayarda henüz kurulu değil.")
+
+    def _require_default_home(self) -> None:
+        if not is_default_home(self._paths):
+            raise WizardError("Bu bir deneme klasörü: Windows açılışı ayarına ve sürücüye "
+                              "buradan dokunulmaz.")
+
+    @_step
+    def start_now(self) -> dict:
+        self._require_installed()
+        self._require_default_home()
+        if not has_remembered_key(self._paths):
+            raise WizardError("Önce parolanızı bu bilgisayarda hatırlatın (aşağıda).")
+        drive = load_config(self._paths).mount_drive
+        if not self._plat.winfsp_installed():
+            raise WizardError(f"{drive} açılamadı: WinFsp eksik. 'WinFsp'i kur' ile kurup "
+                              "yeniden deneyin.")
+        return {"ok": True, "started": bool(self._plat.start_drive(self._paths)), "drive": drive}
+
+    @_step
+    def set_autostart(self, on: bool) -> dict:
+        self._require_installed()
+        self._require_default_home()
+        if on and not has_remembered_key(self._paths):
+            raise WizardError("Önce parolanızı bu bilgisayarda hatırlatın: Windows açılışında "
+                              "parola sorulamaz.")
+        return {"ok": True, "autostart": self._plat.set_autostart(self._paths, bool(on))}
+
+    @_step
+    def remember_password(self, secret: str, recovery: bool) -> dict:
+        self._require_installed()
+        vault = read_vault(self._paths)
+        if recovery:
+            try:
+                master = crypto.unlock_vault_with_recovery(vault, str(secret))
+            except (crypto.CryptoError, ValueError):
+                raise WizardError("Kurtarma anahtarı yanlış. Tekrar deneyin.") from None
+        else:
+            master = crypto.unlock_vault(vault, str(secret))
+        save_remembered(self._paths, master, vault)
+        return {"ok": True}
+
+    @_step
+    def show_code(self) -> dict:
+        """Asıl bilgisayarda: diğer bilgisayara yapıştırılacak kurulum kodu (günlüğe yazılmaz)."""
+        self._require_installed()
+        cfg = load_config(self._paths)
+        if cfg.backend != "telegram" or not cfg.api_id or not cfg.api_hash:
+            raise WizardError("Kurulum kodu yalnız Telegram'a bağlı kurulumda alınabilir.")
+        return {"ok": True, "code": make_code(cfg.api_id, cfg.api_hash, cfg.channel_id)}
 
     @_step
     def close_window(self) -> dict:
