@@ -1,6 +1,7 @@
 """Komut satırı arayüzü.
 
     tgdisk init                 ilk kurulum (kasa, Telegram girişi, kanal)
+    tgdisk join                 başka bilgisayardaki TgDisk'e katıl (aynı dosyalar)
     tgdisk login                Telegram oturumunu yeniden aç
     tgdisk info                 kullanım özeti
     tgdisk mount                T: sürücüsü olarak bağla (Ctrl+C ile kapanır)
@@ -143,18 +144,7 @@ async def cmd_init(args, paths: Paths) -> None:
     if args.backend == "local":
         cfg.local_store = str(Path(args.store or (paths.home / "store")).resolve())
     else:
-        print("Telegram API bilgileri (my.telegram.org > API development tools):")
-        while True:
-            raw = input("  API ID (yalnızca rakam): ").strip()
-            if raw.isdigit():
-                cfg.api_id = int(raw)
-                break
-            print("  API ID rakamlardan oluşmalı (ör. 1234567).")
-        while True:
-            cfg.api_hash = input("  API hash (32 karakter): ").strip()
-            if len(cfg.api_hash) == 32 and all(c in "0123456789abcdef" for c in cfg.api_hash.lower()):
-                break
-            print("  API hash 32 karakterlik bir koddur (ör. a1b2c3...). Tekrar deneyin.")
+        _ask_api(cfg)
 
     print("\nTgDisk parolası belirleyin. Bu parola olmadan dosyalarınız açılamaz.")
     password = ask_password(confirm=True)
@@ -176,6 +166,134 @@ async def cmd_init(args, paths: Paths) -> None:
     if cfg.backend == "telegram":
         await _telegram_setup(paths, cfg, master, create_channel=True)
     print(f"\nKurulum tamam. Veri klasörü: {paths.home}")
+
+
+def _ask_api(cfg: Config) -> None:
+    print("Telegram API bilgileri (my.telegram.org > API development tools):")
+    while True:
+        raw = input("  API ID (yalnızca rakam): ").strip()
+        if raw.isdigit():
+            cfg.api_id = int(raw)
+            break
+        print("  API ID rakamlardan oluşmalı (ör. 1234567).")
+    while True:
+        cfg.api_hash = input("  API hash (32 karakter): ").strip()
+        if len(cfg.api_hash) == 32 and all(c in "0123456789abcdef" for c in cfg.api_hash.lower()):
+            break
+        print("  API hash 32 karakterlik bir koddur (ör. a1b2c3...). Tekrar deneyin.")
+
+
+# -------------------------------------------------------------------- katılma (ikinci bilgisayar)
+
+async def join_from_backend(paths: Paths, cfg: Config, backend, unlock) -> bytes:
+    """Var olan kanala katılır: sabitlenmiş kasayı indirir, unlock(kasa) ile ana anahtarı açar,
+    dizini anlık görüntüden kurar; en son kasa ve ayarları yazar. Hata olursa hiçbir şey
+    bırakmaz. Ana anahtarı döner."""
+    import hashlib
+    import json
+    import uuid
+    from .index import Index
+    from .sync.engine import VAULT_EXT, Sync, SyncError
+    doc = await backend.pinned()
+    if doc is None or not doc.name.endswith(VAULT_EXT):
+        raise AppError("Bu kanalda TgDisk kasası yok. Önce asıl bilgisayarda TgDisk'in yeni "
+                       "sürümünü bir kez açın (tgdisk info yeterli).")
+    data = await backend.download(doc.msg_id)
+    master = unlock(json.loads(data))          # yanlış parola: WrongPassword, hiçbir şey yazılmadı
+    paths.ensure()
+    index = Index(paths.index)
+    try:
+        index.set_meta("sync_device", uuid.uuid4().hex)
+        try:
+            await Sync(index, backend, master, paths.tmp).bootstrap()
+        except SyncError as e:
+            raise AppError(str(e)) from e
+        index.set_meta("sync_vault_msg", str(doc.msg_id))
+        index.set_meta("sync_vault_sha", hashlib.sha256(data).hexdigest())
+    except BaseException:
+        index.close()
+        for suffix in ("", "-wal", "-shm"):
+            Path(str(paths.index) + suffix).unlink(missing_ok=True)
+        raise
+    index.close()
+    tmp = paths.vault.with_suffix(".tmp")
+    tmp.write_bytes(data)                       # birebir aynı bayt: yeniden yayımlanmasın
+    os.replace(tmp, paths.vault)
+    save_config(paths, cfg)
+    return master
+
+
+def _unlock_prompt(use_recovery: bool):
+    def unlock(vault: dict) -> bytes:
+        for attempt in range(3):
+            try:
+                if use_recovery:
+                    return crypto.unlock_vault_with_recovery(vault, input("Kurtarma anahtarı: "))
+                return crypto.unlock_vault(
+                    vault, getpass.getpass("TgDisk parolası (asıl bilgisayardaki): "))
+            except crypto.WrongPassword:
+                if attempt == 2:
+                    raise
+                print("  Yanlış, tekrar deneyin.")
+        raise AssertionError("ulaşılmaz")
+    return unlock
+
+
+def _yes(question: str) -> bool:
+    return input(question).strip().lower() in ("e", "evet", "y", "yes")
+
+
+async def cmd_join(args, paths: Paths) -> None:
+    if paths.vault.exists() or paths.index.exists():
+        raise AppError(f"Bu bilgisayarda TgDisk zaten kurulu: {paths.home}. Katılma yalnızca "
+                       "yeni kurulumda yapılır.")
+    cfg = Config(backend=args.backend)
+    tg = None
+    if args.backend == "local":
+        if not args.store:
+            raise AppError("Yerel denemede --store klasörü gerekli")
+        from .backends.local import LocalBackend
+        cfg.local_store = str(Path(args.store).resolve())
+        backend = LocalBackend(cfg.local_store)
+    else:
+        from .backends.telegram import TelegramBackend
+        print("Başka bir bilgisayardaki TgDisk'e katılma.\n")
+        _ask_api(cfg)
+        tg = backend = TelegramBackend(cfg.api_id, cfg.api_hash, "")
+        print("\nTelegram girişi (asıl bilgisayardaki hesabın aynısı).")
+        name = await tg.login_interactive(
+            phone=ask_phone,
+            code=lambda: input("  Telegram'dan gelen kod: ").strip(),
+            password=lambda: getpass.getpass("  İki adımlı doğrulama parolası: "),
+        )
+        print(f"  Giriş yapıldı: {name}")
+    try:
+        if tg is not None:
+            channels = await tg.owned_channels()
+            if not channels:
+                raise AppError("Bu hesapta size ait bir kanal bulunamadı.")
+            print("\nKanallarınız:")
+            for i, (_cid, _ah, title) in enumerate(channels, 1):
+                print(f"  {i}) {title}")
+            while True:
+                raw = input("TgDisk'in kullandığı kanalın numarası: ").strip()
+                if raw.isdigit() and 1 <= int(raw) <= len(channels):
+                    break
+            cid, ah, title = channels[int(raw) - 1]
+            cfg.channel_id, cfg.channel_access_hash, cfg.channel_title = cid, ah, title
+            tg.channel_id, tg.channel_access_hash = cid, ah
+        print("\nKasa indiriliyor...")
+        master = await join_from_backend(paths, cfg, backend, _unlock_prompt(args.recovery))
+        if tg is not None:
+            save_session(paths, master, tg.client.session.save())
+    finally:
+        if tg is not None:
+            await tg.close()
+    print(f"\nKatılma tamam. Dosyalar bu bilgisayarda da görünüyor. Veri klasörü: {paths.home}")
+    if sys.platform == "win32" and _yes("Bu bilgisayarda parola hatırlansın mı? (e/h): "):
+        save_remembered(paths, master, read_vault(paths))
+        if _yes("T: sürücüsü Windows açılışında kendiliğinden gelsin mi? (e/h): "):
+            await cmd_autostart(argparse.Namespace(state="on", now=True), paths)
 
 
 async def _telegram_setup(paths: Paths, cfg: Config, master: bytes, create_channel: bool) -> None:
@@ -576,6 +694,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true")
     p.add_argument("--yes", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_init)
+
+    p = sp.add_parser("join", help="başka bilgisayardaki TgDisk'e katıl (aynı dosyalar)")
+    p.add_argument("--backend", choices=["telegram", "local"], default="telegram")
+    p.add_argument("--store", help="local arka uç için depolama klasörü")
+    p.add_argument("--recovery", action="store_true", help="parola yerine kurtarma anahtarıyla")
+    p.set_defaults(fn=cmd_join)
 
     sp.add_parser("login", help="Telegram oturumunu yeniden aç").set_defaults(fn=cmd_login)
 

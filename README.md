@@ -5,7 +5,8 @@ Telegram'ı uçtan uca şifreli bir depolama alanı olarak kullanan ve Windows't
 dosyalarınız bilgisayarınızda şifrelenir, Telegram'a yalnızca anlamsız veri gider.
 
 > **Durum:** Komut satırı ve `T:` sürücüsü çalışıyor; gerçek Telegram'da 1 GiB'tan büyük
-> dosyalarla denendi. Sırada: aynı diski birden çok bilgisayarda kullanma ve tek tıkla kurulum.
+> dosyalarla denendi. Aynı disk birden çok bilgisayarda kullanılabilir (`tgdisk join`).
+> Sırada: tek tıkla kurulum.
 
 ## Nasıl çalışır
 
@@ -26,6 +27,9 @@ Gezgin (T:) → rclone + WinFsp → TgDisk (yalnızca 127.0.0.1) → şifreleme 
   tespit edilir, indirmede SHA-256 da kontrol edilir.
 - **Çöp kutusu:** Silinen ya da üzerine yazılan dosyalar önce çöp kutusuna gider
   (`T:\Çöp Kutusu`); Telegram'dan ancak oradan da silinince kalıcı olarak gider.
+- **Birden çok bilgisayar:** Her bilgisayar yaptığı değişiklikleri (klasör, dosya, taşıma,
+  silme) şifreli küçük kayıtlar olarak kanala yazar, diğerlerininkini okuyup uygular.
+  Bilgisayarlar aynı anda açık olabilir; değişiklikler yaklaşık bir dakikada karşıya geçer.
 
 ## Kurulum (Windows)
 
@@ -62,9 +66,30 @@ Veriler `%LOCALAPPDATA%\TgDisk` altında durur (`--home` ya da `TGDISK_HOME` ile
 | `vault.json` | Parola ve kurtarma anahtarıyla sarılmış ana anahtar |
 | `master.dpapi` | `tgdisk remember` ile Windows'a emanet edilen anahtar (yalnızca bu kullanıcı açar) |
 | `session.enc` | Şifreli Telegram oturumu |
-| `index.db` | Klasör ağacı ve parça eşlemesi (**düzenli yedekleyin**) |
+| `index.db` | Klasör ağacı ve parça eşlemesi (kanalda şifreli kopyası da tutulur) |
 | `config.json` | API ID, kanal kimliği, sürücü ayarları |
 | `cache\` | rclone ön belleği (varsayılan en fazla 20 GB) |
+
+## Başka bir bilgisayardan kullanma
+
+Aynı dosyaları ikinci bir bilgisayarda (ör. evde) görmek için:
+
+1. Asıl bilgisayarda bu sürüm bir kez açılmış olmalı (`T:` açılışta ya da `tgdisk info`).
+   İlk açılışta dizinin şifreli kopyası ve kasa kanala konur; dosyalar yeniden yüklenmez.
+2. İkinci bilgisayara yukarıdaki 1. ve 4. adımlarla kurun, ama `tgdisk init` yerine:
+
+```powershell
+tgdisk join
+```
+
+`join` aynı API bilgilerini ve aynı Telegram hesabıyla girişi ister, kanallarınızı listeler,
+TgDisk'in kanalını seçersiniz ve **asıl bilgisayardaki TgDisk parolasını** yazarsınız
+(parolayı unuttuysanız `tgdisk join --recovery` ile kurtarma anahtarı). Sonunda parolanın
+hatırlanmasını ve `T:`'nin Windows açılışında gelmesini seçebilirsiniz.
+
+Aynı dosyayı iki bilgisayarda aynı anda kaydederseniz kanala **en son ulaşan** geçerli olur;
+diğeri Çöp Kutusu'na gider. Bir parolayı bir bilgisayarda değiştirmek (`tgdisk passwd`)
+diğerlerinde de geçerli olur.
 
 ## Komutlar
 
@@ -74,6 +99,7 @@ tgdisk autostart on|off [--now]     Windows açılışında gizli başlat / kapa
 tgdisk status                       sürücü açık mı, bekleyen yükleme var mı
 tgdisk stop                         yüklemeler bitince sürücüyü kapat
 tgdisk remember | forget            bu bilgisayarda parolayı hatırla / unut
+tgdisk join [--recovery]            başka bilgisayardaki TgDisk'e katıl
 
 tgdisk info                         kullanım özeti
 tgdisk ls [yol] [-l]                listele
@@ -117,8 +143,11 @@ klasörü), sürücü başlatma ayarları ve Windows anahtar saklama testleri.
 - Yükleme hızı bağlantıya bağlı (denemede ~2,5 MB/s). Yarıda kesilen büyük bir dosya
   sonraki açılışta baştan gönderilir.
 - Çok sayıda küçük dosya yavaştır (her biri ayrı mesaj).
-- Dizin (`index.db`) şimdilik yalnızca kurulu bilgisayarda; başka bilgisayarda aynı diski
-  görmek için dizin eşitleme henüz yok.
+- Bilgisayarlar arası eşitleme anlık değildir: bir değişiklik diğerinde yaklaşık bir dakikada görünür.
+- Aynı adlı dosya iki bilgisayarda aynı anda kaydedilirse kanala son ulaşan geçerli olur,
+  diğeri Çöp Kutusu'na gider (kaybolmaz).
+- Çöpten kalıcı silinen dosyaların parçaları Telegram'dan 7 gün sonra silinir (diğer bilgisayar
+  o arada açık bir dosyayı okuyabilsin diye).
 
 ## Yol haritası
 
@@ -126,6 +155,6 @@ klasörü), sürücü başlatma ayarları ve Windows anahtar saklama testleri.
 |---|---|---|
 | 1 | Şifreleme, parçalama, SQLite dizin, CLI | ✅ |
 | 2 | WebDAV + rclone/WinFsp ile `T:` sürücüsü, parolasız açılış, otomatik başlatma, çöp kutusu klasörü | ✅ |
-| 3 | Dizinin şifreli kopyasını kanala eşitleme (birden çok bilgisayar), devam ettirilebilir yükleme | ⏳ |
+| 3 | Dizin eşitleme (birden çok bilgisayar, `tgdisk join`) ✅ · devam ettirilebilir yükleme ⏳ | ⏳ |
 | 4 | Tek dosyalık kurulum programı, tepsi simgesi, kurulum sihirbazı | ⏳ |
 | 5 | Küçük dosya paketleme, dedup, çoklu hesap | ⏳ |
