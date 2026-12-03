@@ -153,8 +153,10 @@ class WindowApi:
         except UpdateError as e:
             self._progress = {"text": "", "done": 0, "total": 0}
             return {"ok": False, "error": str(e)}
-        self._progress = {"text": "Kuruluyor: T: sürücüsü kapanıp yeni sürümle açılacak.",
-                          "done": 1, "total": 1}
+        text = ("Kuruluyor: sistem parolanız sorulacak; TgDisk klasörü kapanıp yeni sürümle "
+                "açılacak." if sys.platform.startswith("linux")
+                else "Kuruluyor: T: sürücüsü kapanıp yeni sürümle açılacak.")
+        self._progress = {"text": text, "done": 1, "total": 1}
         self._upd.run_installer(path)
         self._close()
         return {"ok": True}
