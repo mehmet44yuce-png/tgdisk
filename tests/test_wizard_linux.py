@@ -74,6 +74,16 @@ def test_cache_disk_is_a_mount_point(lx):
     assert w.set_cache_disk("/media/baska")["ok"] is False
 
 
+def test_missing_fuse_message_has_no_windows_words(lx, monkeypatch):
+    w, _ = lx
+    from tgdisk.gui import wizard as wz
+    monkeypatch.setattr(wz, "has_remembered_key", lambda p: True)
+    w.plat.winfsp = False
+    r = w.start_now()
+    assert r["ok"] is False and "FUSE" in r["error"]
+    assert "WinFsp" not in r["error"] and "Windows" not in r["error"]
+
+
 def test_remember_without_keyring_says_so(lx):
     w, _ = lx
     r = w.remember_password(PAROLA, False)

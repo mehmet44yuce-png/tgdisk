@@ -18,11 +18,13 @@ rclone /home/ali/TgDisk fuse.rclone rw 0 0
 """
 
 
-def test_disks_lists_real_disks_only(monkeypatch):
+def test_disks_lists_real_writable_disks_only(monkeypatch):
     monkeypatch.setattr(pl, "_read_mounts", lambda: MOUNTS)
     monkeypatch.setattr(pl, "_free_gb", lambda p: 12.5)
+    # kök diske kullanıcı yazamaz: seçilirse /TgDisk-cache açılamaz, sürücü hiç açılmazdı
+    monkeypatch.setattr(pl, "_writable", lambda p: p != "/")
     got = pl.LinuxPlatform().disks()
-    assert [d["drive"] for d in got] == ["/", "/media/ali/YEDEK", "/mnt/arsiv disk"]
+    assert [d["drive"] for d in got] == ["/media/ali/YEDEK", "/mnt/arsiv disk"]
     assert got[0]["free_gb"] == 12.5
 
 

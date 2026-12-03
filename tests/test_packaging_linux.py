@@ -28,6 +28,7 @@ def test_control_fields():
     for need in ("fuse3", "gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0",
                  "gir1.2-ayatanaappindicator3-0.1 | gir1.2-appindicator3-0.1"):
         assert need in deps, need
+    assert "pkexec | policykit-1" in deps and "xdg-utils" in deps   # güncelleme, klasörü aç
     assert fields["Homepage"] == "https://www.guvengroup.com.tr"
     assert c.endswith("\n")
 
@@ -64,6 +65,12 @@ def test_sha_file_format(tmp_path):
     assert s.name == "tgdisk_0.4.0_amd64.deb.sha256"
     assert s.read_text(encoding="utf-8") == (
         f"{hashlib.sha256(b'paket').hexdigest()}  tgdisk_0.4.0_amd64.deb\n")
+
+
+def test_spec_bundles_appindicator_typelib_for_both_programs():
+    spec = (PKG / "tgdisk-linux.spec").read_text(encoding="utf-8")
+    hidden = re.search(r"\nhidden = \((.*?)\]\)\n", spec, re.S).group(1)   # iki programın ortağı
+    assert '"gi.repository.AyatanaAppIndicator3"' in hidden
 
 
 def test_deb_uses_xz_for_older_dpkg():

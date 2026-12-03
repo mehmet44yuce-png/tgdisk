@@ -528,15 +528,16 @@ class Wizard:
         out: dict = {"ok": True, "autostart": r.autostart, "started": False, "drive": drive}
         notes = []
         if not is_default_home(self._paths):
-            notes.append("Bu bir deneme klasörü: Windows açılışı ayarına ve "
+            notes.append(f"Bu bir deneme klasörü: {self._boot()} ayarına ve "
+                         f"{drive} konumuna dokunulmadı." if self._os() == "linux" else
+                         "Bu bir deneme klasörü: Windows açılışı ayarına ve "
                          f"{drive} sürücüsüne dokunulmadı.")
         elif not self._plat.winfsp_installed():
-            notes.append(f"{drive} açılamadı: WinFsp eksik. 'WinFsp'i kur' ile kurup "
-                         "yeniden deneyin.")
+            notes.append(self._no_driver(drive))
         else:
             out["started"] = bool(self._plat.start_drive(self._paths))
         if r.autostart == "skipped-foreign":
-            notes.append("Windows açılışı başka bir TgDisk kurulumunu başlatıyor; "
+            notes.append(f"{self._boot()} başka bir TgDisk kurulumunu başlatıyor; "
                          "değiştirilmedi.")
         if notes:
             out["warning"] = " ".join(notes)
@@ -581,8 +582,17 @@ class Wizard:
 
     def _require_default_home(self) -> None:
         if not is_default_home(self._paths):
-            raise WizardError("Bu bir deneme klasörü: Windows açılışı ayarına ve sürücüye "
+            raise WizardError(f"Bu bir deneme klasörü: {self._boot()} ayarına ve sürücüye "
                               "buradan dokunulmaz.")
+
+    def _boot(self) -> str:
+        return "Oturum açılışı" if self._os() == "linux" else "Windows açılışı"
+
+    def _no_driver(self, drive: str) -> str:
+        if self._os() == "linux":
+            return (f"{drive} açılamadı: FUSE bileşeni eksik. TgDisk'i yeniden kurun "
+                    "(fuse3 paketi gerekir).")
+        return f"{drive} açılamadı: WinFsp eksik. 'WinFsp'i kur' ile kurup yeniden deneyin."
 
     @_step
     def start_now(self) -> dict:
@@ -592,8 +602,7 @@ class Wizard:
             raise WizardError("Önce parolanızı bu bilgisayarda hatırlatın (aşağıda).")
         drive = self._target()
         if not self._plat.winfsp_installed():
-            raise WizardError(f"{drive} açılamadı: WinFsp eksik. 'WinFsp'i kur' ile kurup "
-                              "yeniden deneyin.")
+            raise WizardError(self._no_driver(drive))
         return {"ok": True, "started": bool(self._plat.start_drive(self._paths)), "drive": drive}
 
     @_step
@@ -601,8 +610,8 @@ class Wizard:
         self._require_installed()
         self._require_default_home()
         if on and not has_remembered_key(self._paths):
-            raise WizardError("Önce parolanızı bu bilgisayarda hatırlatın: Windows açılışında "
-                              "parola sorulamaz.")
+            raise WizardError("Önce parolanızı bu bilgisayarda hatırlatın: "
+                              f"{self._boot().lower()}nda parola sorulamaz.")
         return {"ok": True, "autostart": self._plat.set_autostart(self._paths, bool(on))}
 
     @_step

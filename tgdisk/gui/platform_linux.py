@@ -22,6 +22,10 @@ def _free_gb(path: str) -> float:
     return round(shutil.disk_usage(path).free / 1024 ** 3, 1)
 
 
+def _writable(path: str) -> bool:
+    return os.access(path, os.W_OK)
+
+
 def _unescape(p: str) -> str:
     return p.replace("\\040", " ").replace("\\011", "\t").replace("\\134", "\\")
 
@@ -71,6 +75,10 @@ class LinuxPlatform(Platform):
             if path != "/" and not path.startswith(("/media/", "/mnt/", "/home")):
                 continue
             seen.add(path)
+            # kullanıcının yazamadığı disk (kök, ayrı /home bölümü) seçilirse geçici klasör
+            # açılamaz ve sürücü hiç bağlanmaz; ev klasörü zaten "önerilen" seçenek
+            if not _writable(path):
+                continue
             try:
                 out.append({"drive": path, "free_gb": _free_gb(path)})
             except OSError:

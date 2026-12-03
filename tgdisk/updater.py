@@ -152,9 +152,11 @@ def installer_command(path: Path) -> list[str]:
     return [str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
 
 
-# Linux: sürücüyü kapat (yüklemeler bitince; `stop` bekler) → paketi kur → kurulduysa yeni
-# sürümle yeniden aç. $1 = tgdisk komutu, $2 = .deb dosyası.
-_LINUX_UPDATE = '"$1" stop; pkexec apt-get install -y "$2" && exec "$1" mount --background'
+# Linux: sürücüyü kapat (yüklemeler bitince; `stop` bekler) → paketi kur → eski simge süreci
+# tepsi kilidini bırakınca sürücüyü yeniden aç. Parola iptal edilse ya da apt kilitli olsa da
+# sürücü (eski sürümle) geri açılır. $1 = tgdisk komutu, $2 = .deb, $3 = tepsi kilidi.
+_LINUX_UPDATE = ('"$1" stop; pkexec apt-get install -y "$2"; '
+                 'flock "$3" true; exec "$1" mount --background')
 
 
 def _spawn_detached(argv: list[str]) -> None:
@@ -168,7 +170,9 @@ def run_installer(path: Path) -> None:
     if sys.platform.startswith("linux"):
         import posixpath
         cli = posixpath.join(posixpath.dirname(sys.executable), "tgdisk")
-        _spawn_detached(["sh", "-c", _LINUX_UPDATE, "tgdisk-guncelle", cli, str(path)])
+        from .config import default_home
+        lock = str(default_home() / "tepsi.lock")
+        _spawn_detached(["sh", "-c", _LINUX_UPDATE, "tgdisk-guncelle", cli, str(path), lock])
         return
     flags = 0
     if sys.platform == "win32":

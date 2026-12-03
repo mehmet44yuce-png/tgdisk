@@ -33,6 +33,20 @@ def _listdir(path: str) -> list[str]:
     return os.listdir(path)
 
 
+def _stat(path: str):
+    return os.stat(path)
+
+
+def _dead(target: str) -> bool:
+    """Ölü FUSE ucu: stat ENOTCONN/EIO verir (os.path.ismount bunu False sayar)."""
+    import errno
+    try:
+        _stat(target)
+    except OSError as e:
+        return e.errno in (errno.ENOTCONN, errno.EIO)
+    return False
+
+
 def unmount(target: str, lazy: bool = False) -> None:
     fm = _fusermount()
     if fm:
@@ -40,6 +54,10 @@ def unmount(target: str, lazy: bool = False) -> None:
 
 
 def prepare_target(target: str) -> None:
+    if _dead(target):
+        unmount(target, lazy=True)              # çökmüş eski oturumdan kalan bağlantı
+        if _dead(target):
+            raise MountError(f"{target} eski bağlantısı sökülemedi; bilgisayarı yeniden başlatın")
     if os.path.ismount(target):
         try:
             _listdir(target)
@@ -49,7 +67,11 @@ def prepare_target(target: str) -> None:
             raise MountError(f"{target} zaten kullanımda (TgDisk açık olabilir)")
         if os.path.ismount(target):
             raise MountError(f"{target} eski bağlantısı sökülemedi; bilgisayarı yeniden başlatın")
-    os.makedirs(target, exist_ok=True)
+    try:
+        os.makedirs(target, exist_ok=True)
+    except OSError as e:
+        raise MountError(f"{target} klasörü açılamadı ({e.strerror}); Ayarlar'dan ev "
+                         "klasörünüzde bir klasör seçin") from e
     if _listdir(target):
         raise MountError(f"{target} klasörü boş değil; içindekileri başka yere taşıyın ya da "
                          "Ayarlar'dan başka klasör seçin")
@@ -59,12 +81,26 @@ def ready(target: str) -> bool:
     return os.path.ismount(target)
 
 
-def die_with_parent() -> None:
-    """preexec_fn: bu süreç (TgDisk) ölürse rclone'a SIGTERM gelsin."""
+def stale_or_ready(target: str) -> bool:
+    return ready(target) or _dead(target)
+
+
+def _load_prctl():
+    import ctypes
+    return ctypes.CDLL("libc.so.6", use_errno=True).prctl
+
+
+def die_with_parent_fn():
+    """preexec_fn döndürür: bu süreç (TgDisk) ölürse rclone'a SIGTERM gelsin. Kitaplık
+    çatallanmadan ÖNCE yüklenir; çocukta import/dlopen yapılmaz (çok iş parçacıklı süreçte
+    yükleyici kilidi kilitlenebilirdi)."""
     try:
-        import ctypes
-        libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        PR_SET_PDEATHSIG = 1
-        libc.prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+        prctl = _load_prctl()
     except OSError:
-        pass
+        return None
+    PR_SET_PDEATHSIG = 1
+    sig = int(signal.SIGTERM)
+
+    def fn() -> None:
+        prctl(PR_SET_PDEATHSIG, sig)
+    return fn

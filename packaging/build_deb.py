@@ -27,6 +27,8 @@ DEPENDS = ", ".join([
     "libgtk-3-0",
     "gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0",
     "gir1.2-ayatanaappindicator3-0.1 | gir1.2-appindicator3-0.1",
+    "pkexec | policykit-1",          # güncelleme kurulumu (sistem parolası)
+    "xdg-utils",                     # "Dosya yöneticisinde aç"
 ])
 
 

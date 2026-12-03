@@ -73,6 +73,48 @@ def test_prepare_cleans_stale_mount(tmp_path, runs, monkeypatch):
     assert runs == [["fusermount3", "-uz", str(t)]]
 
 
+def test_prepare_cleans_dead_endpoint_that_ismount_misses(tmp_path, runs, monkeypatch):
+    """Ölü FUSE ucu: stat ENOTCONN verir, os.path.ismount bu yüzden False döner."""
+    t = tmp_path / "TgDisk"
+    t.mkdir()
+    state = {"dead": True}
+    monkeypatch.setattr(os.path, "ismount", lambda p: False)
+
+    def stat(p):
+        if state["dead"]:
+            import errno
+            raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
+        return os.stat_result((0,) * 10)
+    monkeypatch.setattr(mount_linux, "_stat", stat)
+
+    def run(argv):
+        runs.append(argv)
+        state["dead"] = False
+        return 0
+    monkeypatch.setattr(mount_linux, "_run", run)
+    mount_linux.prepare_target(str(t))
+    assert runs == [["fusermount3", "-uz", str(t)]]
+
+
+def test_prepare_unwritable_folder_is_mount_error(tmp_path, runs, monkeypatch):
+    monkeypatch.setattr(os.path, "ismount", lambda p: False)
+
+    def deny(p, exist_ok=False):
+        raise PermissionError(13, "izin yok")
+    monkeypatch.setattr(mount_linux.os, "makedirs", deny)
+    with pytest.raises(MountError, match="açılamadı"):
+        mount_linux.prepare_target(str(tmp_path / "yok" / "TgDisk"))
+
+
+def test_pdeathsig_resolved_before_fork(monkeypatch):
+    loaded = []
+    monkeypatch.setattr(mount_linux, "_load_prctl", lambda: loaded.append(1) or (lambda *a: 0))
+    fn = mount_linux.die_with_parent_fn()
+    assert loaded == [1]                       # kitaplık çatallanmadan önce yüklendi
+    fn()
+    assert loaded == [1]                       # çocukta yeniden yükleme yok
+
+
 def test_prepare_refuses_live_mount(tmp_path, runs, monkeypatch):
     t = tmp_path / "TgDisk"
     t.mkdir()

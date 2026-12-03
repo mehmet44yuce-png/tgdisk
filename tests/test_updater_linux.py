@@ -9,6 +9,7 @@ import pytest
 from test_updater import release
 
 from tgdisk import updater
+from tgdisk.config import default_home as updater_home
 
 DEB = b"!<arch>\n" + b"paket" * 1000
 DEB_SHA = hashlib.sha256(DEB).hexdigest()
@@ -81,5 +82,9 @@ def test_run_installer_stops_installs_then_starts(linux, monkeypatch, tmp_path):
     stop, inst, start = (script.index('"$1" stop'), script.index("pkexec apt-get install -y"),
                          script.index('"$1" mount --background'))
     assert stop < inst < start
-    assert "&&" in script[inst:start]              # kurulum olmazsa eski sürüm başlatılmaz
-    assert argv[3:] == ["tgdisk-guncelle", "/opt/tgdisk/tgdisk", str(deb)]
+    # parola iptal edilse ya da apt kilitli olsa da sürücü yeniden açılır (eski ya da yeni sürüm)
+    assert "&&" not in script[inst:start]
+    # eski simge süreci tepsi kilidini bırakmadan yenisi başlamaz
+    assert script.index('flock "$3" true') < start
+    assert argv[3:] == ["tgdisk-guncelle", "/opt/tgdisk/tgdisk", str(deb),
+                        str(updater_home() / "tepsi.lock")]

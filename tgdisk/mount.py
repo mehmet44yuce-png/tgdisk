@@ -416,7 +416,9 @@ async def run_mount(app: App, say=print, interactive: bool = True, on_status=Non
     if sys.platform == "win32":
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
-        extra["preexec_fn"] = mount_linux.die_with_parent   # TgDisk ölürse rclone da
+        fn = mount_linux.die_with_parent_fn()               # TgDisk ölürse rclone da
+        if fn is not None:
+            extra["preexec_fn"] = fn
     proc = subprocess.Popen(
         rclone_args(rclone, drive, cache_dir, cfg.mount_cache_size, rc_port, log_file),
         env=rclone_env(os.environ, port, token, rc_user, rc_pass, conf),
@@ -473,7 +475,7 @@ async def run_mount(app: App, say=print, interactive: bool = True, on_status=Non
         status_file(home).unlink(missing_ok=True)
         stop_file(home).unlink(missing_ok=True)
         if linux:
-            if mount_linux.ready(drive):          # rclone düzgün sökmediyse
+            if mount_linux.stale_or_ready(drive):   # rclone düzgün sökmediyse
                 mount_linux.unmount(drive, lazy=True)
         else:
             notify_drive_removed(drive)

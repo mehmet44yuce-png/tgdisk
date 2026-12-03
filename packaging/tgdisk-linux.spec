@@ -12,7 +12,9 @@ ROOT = HERE.parent
 hidden = (collect_submodules("uvicorn") + collect_submodules("tgdisk")
           + collect_submodules("pystray") + collect_submodules("secretstorage")
           + ["cryptg", "argon2", "_cffi_backend", "PIL", "PIL.Image", "PIL.ImageDraw",
-             "gi", "gi.repository.Gtk", "gi.repository.GLib", "jeepney"])
+             "gi", "gi.repository.Gtk", "gi.repository.GLib", "jeepney",
+             # tepsi simgesi (pystray AppIndicator): typelib pakete girsin
+             "gi.repository.AyatanaAppIndicator3"])
 gui_hidden = hidden + collect_submodules("webview.platforms.gtk") + [
     "webview.platforms.gtk", "gi.repository.WebKit2"]
 datas = [(str(ROOT / "tgdisk" / "gui" / "assets"), "tgdisk/gui/assets")]
