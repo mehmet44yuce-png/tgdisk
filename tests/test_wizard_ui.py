@@ -41,7 +41,27 @@ def test_assets_are_packaged():
 def test_pages_in_spec_order():
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
     pages = re.findall(r'data-page="(\w+)"', html)
-    assert pages == ["baslangic", "kod", "giris", "kanal", "parola", "kurulum", "bitti"]
+    assert pages == ["baslangic", "kod", "giris", "kanal", "parola", "yeniparola", "anahtar",
+                     "kurulum", "bitti"]
+
+
+def test_first_time_path_has_seven_steps_and_explains_api():
+    js = _js()
+    flows = re.search(r"const FLOWS = \{(.*?)\};", js, re.S).group(1)
+    join = re.search(r"join:\s*\[([^\]]*)\]", flows).group(1)
+    new = re.search(r"new:\s*\[([^\]]*)\]", flows).group(1)
+    assert re.findall(r'"(\w+)"', join) == ["baslangic", "kod", "giris", "kanal", "parola",
+                                            "kurulum", "bitti"]
+    assert re.findall(r'"(\w+)"', new) == ["baslangic", "kod", "giris", "yeniparola", "anahtar",
+                                           "kurulum", "bitti"]
+    html = (ASSETS / "index.html").read_text(encoding="utf-8")
+    assert 'id="mode-new"' in html and 'id="mode-join"' in html
+    guide = re.search(r'<ol id="api-guide".*?</ol>', html, re.S).group(0)
+    for step in ("my.telegram.org", "API development tools", "Desktop", "api_id", "api_hash"):
+        assert step in guide, step
+    assert 'id="rk-saved"' in html
+    kodlar = (ASSETS / "kodlar.json").read_text(encoding="utf-8")
+    assert '"S-0009"' in kodlar and '"S-0010"' in kodlar
 
 
 def test_no_external_urls():

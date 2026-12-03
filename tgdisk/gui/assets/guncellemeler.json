@@ -1,5 +1,16 @@
 [
   {
+    "surum": "0.3.1",
+    "tarih": "2026-12-03",
+    "baslik": "Sihirbazdan ilk kurulum ve geçici dosya diski",
+    "maddeler": [
+      {"tur": "yeni", "metin": "TgDisk ilk kez komut yazmadan kurulabilir: sihirbaz Telegram API bilgilerinin nasıl alınacağını adım adım anlatır, yeni parolayı ve kurtarma anahtarını oluşturur, özel kanalı kendisi açar.", "yer": "Kurulum Sihirbazı > İlk kez kuruyorum", "kod": "S-0009"},
+      {"tur": "yeni", "metin": "Geçici dosyaların (gönderilmeyi bekleyenler ve son açılanlar) duracağı disk kurulumda ve sihirbazda seçilebilir.", "yer": "Kurulum Sihirbazı > Geçici dosyalar", "kod": "S-0008"},
+      {"tur": "duzeltme", "metin": "Seçilen disk takılı değilse sürücü sessizce açılmamak yerine nedenini söyler ve başka disk seçmeyi önerir.", "yer": "Tepsi simgesi > Durum", "kod": "S-0008"},
+      {"tur": "iyilestirme", "metin": "Sürücü kapalıyken sihirbazın ana düğmesi doğrudan sürücüyü açar.", "yer": "Kurulum Sihirbazı", "kod": "S-0008"}
+    ]
+  },
+  {
     "surum": "0.3.0",
     "tarih": "2026-12-03",
     "baslik": "Tepsi simgesi ve kendiliğinden güncelleme",

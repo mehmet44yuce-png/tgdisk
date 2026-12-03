@@ -63,7 +63,7 @@ def test_every_wizard_page_shows_its_registered_code():
     html = (ASSETS / "index.html").read_text(encoding="utf-8")
     codes = surumler.load_codes()
     pages = re.findall(r'data-page="(\w+)" data-name="([^"]+)" data-kod="([SP]-\d{4})"', html)
-    assert len(pages) == 7
+    assert len(pages) == 9                                    # 7 katılma + 2 ilk kurulum
     for _page, name, kod in pages:
         assert codes[kod] == name, (kod, name)
     assert 'id="installed-panel"' in html and 'data-kod="S-0008"' in html

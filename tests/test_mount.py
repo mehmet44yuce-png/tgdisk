@@ -256,6 +256,24 @@ async def test_drain_waits_only_for_file_in_progress(tmp_path, monkeypatch):
     assert _t.monotonic() - t0 < 1.5
 
 
+def test_missing_cache_disk_gives_clear_error(tmp_path, monkeypatch):
+    from tgdisk.config import Config
+    from tgdisk.mount import cache_dir_for
+    cfg = Config(mount_cache_dir="Q:\\TgDisk-cache")
+    monkeypatch.setattr("os.path.isdir", lambda p: False)
+    with pytest.raises(MountError) as e:
+        cache_dir_for(cfg, tmp_path)
+    msg = str(e.value).splitlines()[0]
+    assert "Q:" in msg and "Ayarlar" in msg and len(msg) <= 90
+
+
+def test_default_cache_dir_is_created(tmp_path):
+    from tgdisk.config import Config
+    from tgdisk.mount import cache_dir_for
+    d = cache_dir_for(Config(mount_cache_dir=""), tmp_path)
+    assert d == tmp_path / "cache" and d.is_dir()
+
+
 def test_queued_bytes_counts_dirty_cache_entries(tmp_path):
     from tgdisk.mount import queued_bytes
     cache = tmp_path / "cache"

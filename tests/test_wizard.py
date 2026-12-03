@@ -70,6 +70,10 @@ class FakeTg:
     async def owned_channels(self):
         return self._channels
 
+    async def create_channel(self, title):
+        self.created = title
+        return (9999, 42)
+
     async def close(self):
         self.closed = True
 
@@ -134,6 +138,14 @@ class FakePlatform:
 
     def launch_window(self, name, paths):
         self.windows = self.windows + [name]
+
+    present_disks = ("C:", "D:")
+
+    def disks(self):
+        return [{"drive": d, "free_gb": 100.0} for d in self.present_disks]
+
+    def disk_present(self, drive):
+        return drive.upper() in self.present_disks
 
 
 @pytest.fixture
@@ -212,6 +224,61 @@ def test_full_flow_with_phone(make):
     assert (cfg.channel_id, cfg.channel_access_hash, cfg.channel_title) == (KANAL_ID, 77, "Arşiv")
     assert w.tgs[0].closed
     assert w.state()["installed"] is True
+
+
+YENI = "Yepyeni-Parola-2026"
+
+
+def _login_new(w):
+    assert w.set_api("123456", API_HASH)["ok"]
+    w.phone_start(TELEFON)
+    w.phone_code(KOD)
+    assert w.twofa(IKI_ADIM)["status"] == "done"
+
+
+def test_first_time_setup_creates_vault_channel_and_opens(make):
+    from tgdisk.app import read_vault
+    w = make(channels=())
+    assert w.state()["installed"] is False
+    _login_new(w)
+    r = w.new_vault(YENI, YENI)
+    assert r["ok"] and len(r["recovery"]) >= 20
+    assert not w.paths_.vault.exists()              # anahtar onaylanmadan hiçbir şey yazılmaz
+    assert w.create_new(False)["ok"] is False       # "kaydettim" onayı şart
+    assert w.create_new(True) == {"ok": True, "channel": "Arşiv"}
+    p = w.paths_
+    assert p.vault.exists() and p.session.exists()
+    assert w.tgs[0].created == "Arşiv" and w.tgs[0].closed
+    cfg = load_config(p)
+    assert (cfg.channel_id, cfg.channel_access_hash, cfg.api_id) == (9999, 42, 123456)
+    vault = read_vault(p)
+    master = crypto.unlock_vault(vault, YENI)
+    assert crypto.unlock_vault_with_recovery(vault, r["recovery"]) == master
+    f = w.finish(True)
+    assert f["ok"] and f["started"] is True and f["autostart"] == "on"
+    assert (p.home / "master.dpapi").exists()
+    assert w.state()["installed"] is True
+
+
+@pytest.mark.parametrize("pw,pw2,msg", [("kisa", "kisa", "10"), (YENI, YENI + "x", "aynı")])
+def test_new_vault_rejects_short_or_mismatched(make, pw, pw2, msg):
+    w = make(channels=())
+    _login_new(w)
+    r = w.new_vault(pw, pw2)
+    assert r["ok"] is False and msg in r["error"]
+
+
+def test_first_time_setup_needs_login_and_fresh_home(make):
+    w = make(channels=())
+    r = w.new_vault(YENI, YENI)
+    assert r["ok"] is False                          # önce Telegram girişi
+    w2 = make(channels=(), home="dolu")
+    _installed_home(w2)
+    before = w2.paths_.vault.read_bytes()
+    r = w2.set_api("123456", API_HASH)
+    assert r["ok"] is False and r["error"]           # var olan kurulumun üstüne kurulmaz
+    assert w2.create_new(True)["ok"] is False
+    assert w2.paths_.vault.read_bytes() == before
 
 
 def test_wrong_code_then_right(make):
@@ -537,6 +604,40 @@ def test_set_drive_letter_saves_and_restarts_running_drive(make):
     assert r == {"ok": True, "drive": "E:", "restart": True}
     assert load_config(w.paths_).mount_drive == "E:"
     assert w.plat.stops == 1                              # açık sürücü kapanıp yeni harfle açılacak
+
+
+def test_state_reports_cache_disk_and_missing_disk(make):
+    w = make()
+    _installed_home(w)
+    s = w.state()
+    assert s["cache_disk"] == "" and s["cache_ok"] is True
+    assert [d["drive"] for d in s["disks"]] == ["C:", "D:"]
+    cfg = load_config(w.paths_)
+    cfg.mount_cache_dir = "M:\\TgDisk-cache"
+    save_config(w.paths_, cfg)
+    s = w.state()
+    assert s["cache_disk"] == "M:" and s["cache_ok"] is False
+
+
+def test_set_cache_disk_saves_and_restarts_running_drive(make):
+    w = make()
+    _installed_home(w)
+    r = w.set_cache_disk("d:")
+    assert r == {"ok": True, "cache_disk": "D:", "restart": False}
+    assert load_config(w.paths_).mount_cache_dir == "D:\\TgDisk-cache"
+    w.plat.running = True
+    r = w.set_cache_disk("")                         # varsayılan: TgDisk veri klasörü
+    assert r["restart"] is True and w.plat.stops == 1
+    assert not load_config(w.paths_).mount_cache_dir
+
+
+@pytest.mark.parametrize("bad", ["M:", "C", "TgDisk", "Z:\\x"])
+def test_set_cache_disk_refuses_missing_or_invalid(make, bad):
+    w = make()
+    _installed_home(w)
+    r = w.set_cache_disk(bad)
+    assert r["ok"] is False and r["error"]
+    assert not load_config(w.paths_).mount_cache_dir
 
 
 def test_set_drive_letter_when_closed_only_saves(make):

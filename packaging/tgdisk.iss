@@ -29,6 +29,8 @@ AppName=TgDisk
 AppVersion={#AppVersion}
 AppVerName=TgDisk {#AppVersion}
 AppPublisher=TgDisk
+AppPublisherURL=https://www.guvengroup.com.tr
+AppCopyright=www.guvengroup.com.tr - Her hakkı saklıdır
 DefaultDirName={localappdata}\Programs\TgDisk
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -49,6 +51,10 @@ CloseApplications=yes
 
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
+
+[Messages]
+; kurulum penceresinin sol alt köşesindeki yazı
+BeveledLabel=www.guvengroup.com.tr · Her hakkı saklıdır
 
 [InstallDelete]
 ; güncellemede eski kitaplıklar kalmasın

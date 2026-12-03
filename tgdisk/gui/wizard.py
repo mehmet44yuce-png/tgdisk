@@ -241,7 +241,37 @@ class Wizard:
             except (OSError, ValueError):       # yarım kurulum: ayar dosyası yok / bozuk
                 out["drive"] = Config().mount_drive
             out["free_letters"] = self._plat.free_letters(out["drive"])
+            try:
+                cache = load_config(self._paths).mount_cache_dir or ""
+            except (OSError, ValueError):
+                cache = ""
+            disk = cache[:2].upper() if cache else ""
+            out["cache_disk"] = disk
+            out["cache_dir"] = cache
+            out["cache_ok"] = not disk or bool(self._plat.disk_present(disk))
+        out["disks"] = self._plat.disks()
         return out
+
+    @_step
+    def set_cache_disk(self, disk: str) -> dict:
+        """Geçici dosyaların (rclone ön belleği) duracağı disk. "" = TgDisk veri klasörü.
+        Açık sürücü kapanıp yeniden açılır (pencere `restart` görünce bekler). Kurulumun son
+        ayar sayfasında da (kasa yazılmadan önce) çağrılır."""
+        self._require_default_home()
+        disk = (disk or "").strip().upper()
+        if disk and not re.fullmatch(r"[C-Z]:", disk):
+            raise WizardError("Geçerli bir disk seçin.")
+        if disk and not self._plat.disk_present(disk):
+            raise WizardError(f"{disk} diski bu bilgisayarda bulunamadı. Başka bir disk seçin.")
+        cfg = load_config(self._paths)
+        new = f"{disk}\\TgDisk-cache" if disk else None
+        running = (new or "") != (cfg.mount_cache_dir or "") and bool(
+            self._plat.drive_running(self._paths))
+        cfg.mount_cache_dir = new
+        save_config(self._paths, cfg)
+        if running:
+            self._plat.stop_drive(self._paths)
+        return {"ok": True, "cache_disk": disk, "restart": running}
 
     @_step
     def set_drive_letter(self, letter: str) -> dict:
@@ -394,6 +424,53 @@ class Wizard:
         except Exception:  # noqa: BLE001 - kayıtlar yazıldı; kapanış hatası önemsiz
             pass
         return {"ok": True}
+
+    # ------------------------------------------------------------ ilk kurulum (yeni kasa)
+
+    @_step
+    def new_vault(self, password: str, password2: str) -> dict:
+        """İlk kez kuran kullanıcı: parolayı belirler, kurtarma anahtarı üretilir. Hiçbir şey
+        yazılmaz; kullanıcı anahtarı kaydettiğini onaylayınca `create_new` yazar."""
+        if self._tg is None or not self._logged_in:
+            raise WizardError("Önce Telegram'a giriş yapın.")
+        password, password2 = str(password), str(password2)
+        if len(password) < 10:
+            raise WizardError("Parola en az 10 karakter olmalı.")
+        if password != password2:
+            raise WizardError("İki parola aynı değil. Yeniden yazın.")
+        check_fresh(self._paths)
+        vault, master, recovery = crypto.create_vault(password)
+        self._new = (vault, master)
+        return {"ok": True, "recovery": recovery}
+
+    @_step
+    def create_new(self, saved: bool) -> dict:
+        """Kurtarma anahtarı kaydedildi: kasayı, ayarları ve oturumu yazar, özel kanalı açar.
+        Kasanın kanala konması ilk sürücü açılışında olur (App.open)."""
+        from ..app import save_session, write_vault
+        if not saved:
+            raise WizardError("Kurtarma anahtarını kaydettiğinizi onaylayın; parolayı unutursanız "
+                              "dosyalarınızı açmanın tek yolu bu.")
+        new = getattr(self, "_new", None)
+        if new is None or self._tg is None or not self._logged_in:
+            raise WizardError("Önce parolayı belirleyin.")
+        check_fresh(self._paths)
+        vault, master = new
+        title = self._cfg.channel_title or "Arşiv"
+        cid, ah = self._runner.run(self._tg.create_channel(title), timeout=EVENT_TIMEOUT)
+        self._cfg.channel_id, self._cfg.channel_access_hash = cid, ah
+        self._paths.ensure()
+        write_vault(self._paths, vault)
+        save_config(self._paths, self._cfg)
+        save_session(self._paths, master, self._tg.client.session.save())
+        self._master, self._new = master, None
+        tg, self._tg = self._tg, None
+        self._logged_in = False
+        try:
+            self._runner.run(tg.close(), timeout=15)
+        except Exception:  # noqa: BLE001 - kayıtlar yazıldı; kapanış hatası önemsiz
+            pass
+        return {"ok": True, "channel": title}
 
     @_step
     def finish(self, autostart: bool) -> dict:
