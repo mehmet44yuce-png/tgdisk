@@ -211,11 +211,8 @@ function initStop(s) {
   const drive = d.drive || "T:";
   $("stop-title").textContent = `${drive} sürücüsünü kapat`;
   const n = d.pending || 0;
-  const l = s.limit || {};
   $("stop-pending").textContent = n
-    ? (l.mod === "guvenli" && l.bekleyen_gb
-      ? `${n} dosya Telegram'a gönderilmeyi bekliyor. O an yüklenen dosya bitince kapanır; kalanlar sürücü yeniden açılınca kaldığı yerden yüklenir.`
-      : `${n} dosya Telegram'a gönderilmeyi bekliyor. Hepsi bitince kapanır; bu biraz sürebilir.`)
+    ? `${n} dosya Telegram'a gönderilmeyi bekliyor. O an yüklenen dosya bitince kapanır; kalanlar bu bilgisayarda saklı kalır ve sürücü yeniden açılınca yüklenir.`
     : "Bekleyen yükleme yok; sürücü hemen kapanır.";
   $("stop-confirm").hidden = false;
   $("stop-confirm").addEventListener("click", () => api().stop_drive());
@@ -238,7 +235,7 @@ window.addEventListener("pywebviewready", async () => {
     guncellemeler: "Neler değişti? Sürüm sürüm, en yeniden eskiye.",
     "yeni-surum": "Yeni sürümde neler var?",
     toplu: "Telegram hesabınızı korumak için",
-    kapat: "Bekleyen yüklemeler bitince kapanır",
+    kapat: "O an yüklenen dosya bitince kapanır",
   };
   $("win-sub").textContent = subs[NAME] || "";
   if (NAME === "guncellemeler") await initLog();

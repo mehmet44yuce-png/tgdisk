@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 
 import pytest
@@ -173,6 +174,87 @@ async def test_stranded_recovery_creates_missing_folders_and_keeps_versions(tmp_
 async def test_stranded_recovery_with_no_cache_is_noop(tmp_path, disk):
     from tgdisk.mount import recover_stranded
     assert await recover_stranded(tmp_path / "yok", disk) == []
+
+
+async def test_stranded_recovery_respects_daily_limit(tmp_path, disk):
+    """Kapanışta kuyrukta kalanlar açılışta toptan gönderilmesin: sınır doluysa kayıt kalır."""
+    import time as _t
+    from tgdisk.config import Config
+    from tgdisk.limit import Limiter
+    from tgdisk.mount import recover_stranded
+    lim = Limiter(disk.index, Config(gunluk_sinir_gb=1, gunluk_sinir_dosya=2000), tmp_path,
+                  cache_dir=tmp_path)
+    disk.index.record_upload(_t.time() - 60, 1024 ** 3)      # bugünkü sınır dolu
+    cache = tmp_path / "cache"
+    f, m = _cache_entry(cache, "：webdav{L}", "bekle.bin", b"v" * 100, dirty=True)
+    assert await recover_stranded(cache, disk, limiter=lim) == []
+    assert f.exists() and m.exists()
+    (tmp_path / "toplu.json").write_text('{"secim": "risk", "zaman": %f}' % _t.time())
+    assert await recover_stranded(cache, disk, limiter=lim) == ["/bekle.bin"]
+
+
+async def test_drain_waits_only_for_file_in_progress(tmp_path, monkeypatch):
+    from tgdisk import mount
+
+    async def stats(rc):
+        return {"diskCache": {"uploadsInProgress": 0, "uploadsQueued": 40}}
+    monkeypatch.setattr(mount, "_stats", stats)
+
+    class Proc:
+        def poll(self):
+            return None
+    import time as _t
+    t0 = _t.monotonic()
+    # _drain iptali yutar; wait_for zaman aşımı da "döndü" gibi görünür: süreyi ölç
+    await asyncio.wait_for(mount._drain(Proc(), None, lambda m: None, tmp_path, "T:"), 3)
+    assert _t.monotonic() - t0 < 1.5
+
+
+def test_queued_bytes_counts_dirty_cache_entries(tmp_path):
+    from tgdisk.mount import queued_bytes
+    cache = tmp_path / "cache"
+    assert queued_bytes(cache) == (0, 0)
+    _cache_entry(cache, "：webdav{A}", "a/b.bin", b"x" * 1000, dirty=True)
+    _cache_entry(cache, "：webdav{A}", "c.bin", b"y" * 50, dirty=True)
+    _cache_entry(cache, "：webdav{A}", "temiz.bin", b"z" * 999, dirty=False)
+    f, m = _cache_entry(cache, "：webdav{A}", "bozuk.bin", b"q", dirty=True)
+    m.write_text("{bozuk", encoding="utf-8")
+    assert queued_bytes(cache) == (1050, 2)
+
+
+async def test_watch_feeds_limiter_and_reports_bulk_prompt_once(tmp_path, monkeypatch):
+    from tgdisk import mount
+    from tgdisk.config import Config
+    from tgdisk.index import Index
+    from tgdisk.limit import Limiter
+    idx = Index(tmp_path / "i.db")
+    lim = Limiter(idx, Config(gunluk_sinir_gb=1, gunluk_sinir_dosya=2000), tmp_path,
+                  cache_dir=tmp_path)
+    cache = tmp_path / "cache"
+    _cache_entry(cache, "：webdav{A}", "buyuk.bin", b"x" * 10, dirty=True)
+    monkeypatch.setattr(mount, "queued_bytes", lambda c: (3 * 1024 ** 3, 1))
+
+    async def stats(rc):
+        return {"diskCache": {"uploadsQueued": 1}}
+    monkeypatch.setattr(mount, "_stats", stats)
+    monkeypatch.setattr(mount, "WATCH_SECONDS", 0)
+    seen = []
+
+    def on_status(st):
+        seen.append(st)
+        if len(seen) == 3:
+            mount.stop_file(tmp_path).write_text("")
+
+    class Proc:
+        def poll(self):
+            return None
+    await mount._watch(Proc(), None, lambda m: None, tmp_path, "T:", lambda: {},
+                       limiter=lim, cache_dir=cache, on_status=on_status)
+    idx.close()
+    assert lim.queue_bytes == 3 * 1024 ** 3 and lim.queue_files == 1
+    assert [s.get("toplu_sor", False) for s in seen] == [True, False, False]
+    assert seen[0]["limit"]["mod"] == "guvenli" and seen[0]["pending"] == 1
+    assert mount.read_status(tmp_path)["limit"]["mod"] == "guvenli"
 
 
 def test_find_rclone_explicit_path(tmp_path):

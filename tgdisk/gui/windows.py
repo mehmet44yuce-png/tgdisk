@@ -26,37 +26,47 @@ WINDOWS = {
 }
 
 
-def window_command(name: str, paths: Paths, executable: str | None = None,
+def window_command(name: str | None, paths: Paths, executable: str | None = None,
                    frozen: bool | None = None) -> list[str]:
+    """name=None: kurulum sihirbazının kendisi (tepsideki Ayarlar)."""
     exe = executable or sys.executable
     frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    extra = [] if name is None else ["--pencere", name]
     if frozen:
-        cmd = [str(Path(exe).with_name("TgDisk-Sihirbaz.exe")), "--pencere", name]
+        cmd = [str(Path(exe).with_name("TgDisk-Sihirbaz.exe")), *extra]
     else:
         gui = exe
         if gui.lower().endswith("python.exe"):          # pencere: konsolsuz yorumlayıcı
             gui = gui[: -len("python.exe")] + "pythonw.exe"
-        cmd = [gui, "-m", "tgdisk.gui", "--pencere", name]
+        cmd = [gui, "-m", "tgdisk.gui", *extra]
     return cmd + ["--home", str(paths.home)]
+
+
+def launch_wizard(paths: Paths) -> None:
+    _spawn(window_command(None, paths))
 
 
 def launch_window(name: str, paths: Paths) -> None:
     if name not in WINDOWS:
         raise ValueError(f"Bilinmeyen pencere: {name}")
+    _spawn(window_command(name, paths))
+
+
+def _spawn(cmd: list[str]) -> None:
     flags = 0
     if sys.platform == "win32":
         # konsol yok; sürücünün iş nesnesine bağlı kalmasın (sürücü kapanınca pencere ölmesin)
         flags = (subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
                  | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000))
     try:
-        subprocess.Popen(window_command(name, paths), stdin=subprocess.DEVNULL,
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=flags, close_fds=True)
     except OSError:
         if not flags:
             raise
         # iş nesnesi ayrılmaya izin vermiyorsa ayrılmadan aç
-        subprocess.Popen(window_command(name, paths), stdin=subprocess.DEVNULL,
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          creationflags=flags & ~0x01000000, close_fds=True)
 
@@ -158,7 +168,14 @@ class WindowApi:
     def choose(self, mod: str) -> dict:
         if mod not in ("guvenli", "risk"):
             return {"ok": False, "error": "Geçersiz seçim."}
-        write_json(self._paths.home / "toplu.json", {"secim": mod, "zaman": time.time()})
+        path = self._paths.home / "toplu.json"
+        try:                                    # "soruldu" kalsın: pencere yeniden açılmasın
+            data = json.loads(path.read_text(encoding="utf-8"))
+            data = data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            data = {}
+        data.update({"secim": mod, "zaman": time.time()})
+        write_json(path, data)
         self._close()
         return {"ok": True}
 

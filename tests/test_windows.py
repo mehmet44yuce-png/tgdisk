@@ -173,6 +173,20 @@ def test_bulk_choice_written_for_drive(tmp_path):
     assert a.choose("baska")["ok"] is False
 
 
+def test_choosing_safe_speed_does_not_reopen_the_question(tmp_path):
+    """Sürücü pencereyi açarken 'soruldu' yazar; seçim bunu silerse pencere 2 sn'de bir açılır."""
+    from tgdisk.config import Config
+    from tgdisk.index import Index
+    from tgdisk.limit import Limiter
+    idx = Index(tmp_path / "i.db")
+    lim = Limiter(idx, Config(gunluk_sinir_gb=1), tmp_path, cache_dir=tmp_path)
+    lim.set_queue(5 * 1024 ** 3, 3)
+    assert lim.should_prompt()
+    assert api(tmp_path, "toplu").choose("guvenli")["ok"]
+    assert not lim.should_prompt()
+    idx.close()
+
+
 def test_bulk_state_comes_from_drive_status(tmp_path):
     (tmp_path / "mount.status.json").write_text(json.dumps(
         {"drive": "T:", "pending": 3, "limit": {"mod": "guvenli", "bekleyen_gb": 85.0}}),
