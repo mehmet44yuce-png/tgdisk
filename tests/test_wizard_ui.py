@@ -108,6 +108,14 @@ def test_linux_texts_cover_every_windows_only_element():
     assert 'id="drive-folder"' in html
 
 
+def test_installed_view_tells_when_tray_icon_is_missing():
+    html = (ASSETS / "index.html").read_text(encoding="utf-8")
+    note = re.search(r'<p[^>]*id="tray-note"[^>]*>(.*?)</p>', html, re.S)
+    assert note and "menü" in note.group(1)
+    body = re.search(r"function renderInstalled\(r\) \{(.*?)\n\}", _js(), re.S).group(1)
+    assert '$("tray-note").hidden = r.tray_ok !== false' in body
+
+
 def test_installed_view_does_not_pretend_to_be_step_one():
     js = _js()
     body = re.search(r"function renderInstalled\(r\) \{(.*?)\n\}", js, re.S).group(1)

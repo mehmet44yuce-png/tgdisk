@@ -163,6 +163,7 @@ function renderInstalled(r) {
   $("drive-status").textContent = r.running ? `${W().thing(drive)} açık.`
     : `${W().thing(drive)} şu an kapalı.`;
   $("start-now").hidden = true;
+  $("tray-note").hidden = r.tray_ok !== false;
   const miss = $("cache-missing");
   miss.hidden = r.cache_ok !== false;
   miss.textContent = r.cache_ok === false

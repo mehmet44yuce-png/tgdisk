@@ -23,6 +23,7 @@ from datetime import datetime
 from typing import Any, Callable
 
 from .. import __version__, crypto
+from .. import tray as _tray
 from ..app import AppError, read_vault
 from ..autostart import has_remembered_key
 from ..backends.base import BackendError
@@ -235,7 +236,8 @@ class Wizard:
                "winfsp": bool(self._plat.winfsp_installed()), "version": __version__,
                "default_home": is_default_home(self._paths),
                "remembered": has_remembered_key(self._paths), "autostart": "off",
-               "remember_ok": bool(remember_available()), "running": False}
+               "remember_ok": bool(remember_available()), "running": False,
+               "tray_ok": bool(_tray.available())}
         if installed:
             out["autostart"] = self._plat.autostart_state(self._paths)
             out["running"] = bool(self._plat.drive_running(self._paths))
