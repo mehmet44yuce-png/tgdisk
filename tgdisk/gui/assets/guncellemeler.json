@@ -1,5 +1,13 @@
 [
   {
+    "surum": "0.3.3",
+    "tarih": "2026-12-03",
+    "baslik": "Telegram anahtarı formu için adım adım tarif",
+    "maddeler": [
+      {"tur": "iyilestirme", "metin": "Sihirbaz my.telegram.org formunun her alanına ne yazılacağını gösteriyor: uygulama adı, kısa ad (Türkçe harfsiz, en az 5 karakter), URL boş, Platform: Desktop, açıklama boş.", "yer": "Kurulum Sihirbazı → Telegram anahtarı", "kod": "S-0008"}
+    ]
+  },
+  {
     "surum": "0.3.2",
     "tarih": "2026-12-03",
     "baslik": "Kurulu bilgisayarda daha açık sihirbaz",
