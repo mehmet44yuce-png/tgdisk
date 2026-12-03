@@ -14,6 +14,8 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import functools
+import os
+import posixpath
 import queue
 import re
 import threading
@@ -24,9 +26,10 @@ from .. import __version__, crypto
 from ..app import AppError, read_vault
 from ..autostart import has_remembered_key
 from ..backends.base import BackendError
-from ..config import Config, Paths, load_config, save_config
+from ..config import Config, Paths, load_config, mount_target, save_config
 from ..joinflow import (Channel, check_fresh, finish_join, is_default_home, join_from_backend,
                         list_channels, preferred_index, use_channel)
+from ..remember import available as remember_available
 from ..remember import save_remembered
 from ..setupcode import SetupCodeError, make_code, parse_code, validate_api
 
@@ -228,24 +231,21 @@ class Wizard:
     @_step
     def state(self) -> dict:
         installed = self._installed()
-        out = {"ok": True, "installed": installed,
+        out = {"ok": True, "installed": installed, "os": self._os(),
                "winfsp": bool(self._plat.winfsp_installed()), "version": __version__,
                "default_home": is_default_home(self._paths),
                "remembered": has_remembered_key(self._paths), "autostart": "off",
-               "running": False}
+               "remember_ok": bool(remember_available()), "running": False}
         if installed:
             out["autostart"] = self._plat.autostart_state(self._paths)
             out["running"] = bool(self._plat.drive_running(self._paths))
-            try:
-                out["drive"] = load_config(self._paths).mount_drive
-            except (OSError, ValueError):       # yarım kurulum: ayar dosyası yok / bozuk
-                out["drive"] = Config().mount_drive
+            out["drive"] = self._target()
             out["free_letters"] = self._plat.free_letters(out["drive"])
             try:
                 cache = load_config(self._paths).mount_cache_dir or ""
             except (OSError, ValueError):
                 cache = ""
-            disk = cache[:2].upper() if cache else ""
+            disk = self._cache_disk_of(cache)
             out["cache_disk"] = disk
             out["cache_dir"] = cache
             out["cache_ok"] = not disk or bool(self._plat.disk_present(disk))
@@ -258,13 +258,20 @@ class Wizard:
         Açık sürücü kapanıp yeniden açılır (pencere `restart` görünce bekler). Kurulumun son
         ayar sayfasında da (kasa yazılmadan önce) çağrılır."""
         self._require_default_home()
-        disk = (disk or "").strip().upper()
-        if disk and not re.fullmatch(r"[C-Z]:", disk):
-            raise WizardError("Geçerli bir disk seçin.")
-        if disk and not self._plat.disk_present(disk):
-            raise WizardError(f"{disk} diski bu bilgisayarda bulunamadı. Başka bir disk seçin.")
+        if self._os() == "linux":
+            disk = (disk or "").strip()
+            if disk and disk not in {d["drive"] for d in self._plat.disks()}:
+                raise WizardError(f"{disk} bu bilgisayarda bulunamadı. Başka bir disk seçin.")
+            new = posixpath.join(disk, "TgDisk-cache") if disk else None
+        else:
+            disk = (disk or "").strip().upper()
+            if disk and not re.fullmatch(r"[C-Z]:", disk):
+                raise WizardError("Geçerli bir disk seçin.")
+            if disk and not self._plat.disk_present(disk):
+                raise WizardError(f"{disk} diski bu bilgisayarda bulunamadı. Başka bir disk "
+                                  "seçin.")
+            new = f"{disk}\\TgDisk-cache" if disk else None
         cfg = load_config(self._paths)
-        new = f"{disk}\\TgDisk-cache" if disk else None
         running = (new or "") != (cfg.mount_cache_dir or "") and bool(
             self._plat.drive_running(self._paths))
         cfg.mount_cache_dir = new
@@ -279,6 +286,8 @@ class Wizard:
         pencere `restart` görünce kapanmasını bekleyip yeni harfle açar."""
         self._require_installed()
         self._require_default_home()
+        if self._os() == "linux":
+            return self._set_folder(letter)
         drive = (letter or "").strip().upper()
         if not re.fullmatch(r"[D-Z]:", drive):
             raise WizardError("Geçerli bir sürücü harfi seçin (D: ile Z: arası).")
@@ -291,6 +300,41 @@ class Wizard:
         if running:
             self._plat.stop_drive(self._paths)
         return {"ok": True, "drive": drive, "restart": running}
+
+    def _os(self) -> str:
+        return getattr(self._plat, "kind", "windows")
+
+    def _target(self) -> str:
+        """Sürücü harfi (Windows) ya da bağlama klasörü (Linux)."""
+        try:
+            cfg = load_config(self._paths)
+        except (OSError, ValueError):       # yarım kurulum: ayar dosyası yok / bozuk
+            cfg = Config()
+        return mount_target(cfg)
+
+    def _cache_disk_of(self, cache: str) -> str:
+        if not cache:
+            return ""
+        if self._os() == "linux":
+            return posixpath.dirname(cache.rstrip("/")) or "/"
+        return cache[:2].upper()
+
+    def _set_folder(self, raw: str) -> dict:
+        raw = (raw or "").strip()
+        if not raw.startswith(("/", "~")):
+            raise WizardError("Klasörü tam yoluyla yazın (ör. ~/TgDisk).")
+        cfg = load_config(self._paths)
+        old = mount_target(cfg)
+        cfg.mount_drive = raw
+        new = mount_target(cfg)
+        if new != old and os.path.isdir(new) and os.listdir(new):
+            raise WizardError(f"{new} klasörü boş değil. Boş ya da yeni bir klasör seçin.")
+        running = new != old and bool(self._plat.drive_running(self._paths))
+        cfg.mount_drive = new
+        save_config(self._paths, cfg)
+        if running:
+            self._plat.stop_drive(self._paths)
+        return {"ok": True, "drive": new, "restart": running}
 
     @_step
     def copy_text(self, text: str) -> dict:
@@ -478,7 +522,7 @@ class Wizard:
             raise WizardError("Önce parolayı girin.")
         r = finish_join(self._paths, self._master, remember=True, autostart=bool(autostart),
                         start_now=False)
-        drive = load_config(self._paths).mount_drive
+        drive = self._target()
         out: dict = {"ok": True, "autostart": r.autostart, "started": False, "drive": drive}
         notes = []
         if not is_default_home(self._paths):
@@ -503,12 +547,12 @@ class Wizard:
 
     @_step
     def drive_ready(self) -> dict:
-        drive = load_config(self._paths).mount_drive
+        drive = self._target()
         return {"ok": True, "ready": bool(self._plat.drive_ready(drive))}
 
     @_step
     def open_drive(self) -> dict:
-        self._plat.open_drive(load_config(self._paths).mount_drive)
+        self._plat.open_drive(self._target())
         return {"ok": True}
 
     @_step
@@ -544,7 +588,7 @@ class Wizard:
         self._require_default_home()
         if not has_remembered_key(self._paths):
             raise WizardError("Önce parolanızı bu bilgisayarda hatırlatın (aşağıda).")
-        drive = load_config(self._paths).mount_drive
+        drive = self._target()
         if not self._plat.winfsp_installed():
             raise WizardError(f"{drive} açılamadı: WinFsp eksik. 'WinFsp'i kur' ile kurup "
                               "yeniden deneyin.")
@@ -570,7 +614,12 @@ class Wizard:
                 raise WizardError("Kurtarma anahtarı yanlış. Tekrar deneyin.") from None
         else:
             master = crypto.unlock_vault(vault, str(secret))
-        save_remembered(self._paths, master, vault)
+        try:
+            save_remembered(self._paths, master, vault)
+        except OSError:
+            raise WizardError("Parola bu bilgisayarda hatırlanamadı: sistemin parola kasası "
+                              "(Anahtarlık) açık değil. Oturumu kapatıp açın ya da TgDisk'i her "
+                              "açılışta parolayla başlatın.") from None
         return {"ok": True}
 
     @_step

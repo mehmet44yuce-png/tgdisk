@@ -8,7 +8,7 @@
 </head>
 <body>
 <header class="band">
-  <div class="glyph" aria-hidden="true">T:</div>
+  <div class="glyph" aria-hidden="true" data-os-text="glyph">T:</div>
   <div class="band-text">
     <p class="band-title">TgDisk'i bu bilgisayara kur</p>
     <ol class="progress" aria-label="Kurulum adımları">
@@ -27,7 +27,7 @@
   <section data-page="baslangic" data-name="Başlangıç" data-kod="S-0001">
     <h1 id="start-title">Aynı dosyalar, bu bilgisayarda da</h1>
     <div id="join-intro">
-      <p>Asıl bilgisayarınızdaki TgDisk dosyaları bu bilgisayarda da <b>T:</b> sürücüsü olarak
+      <p data-os-text="join-intro">Asıl bilgisayarınızdaki TgDisk dosyaları bu bilgisayarda da <b>T:</b> sürücüsü olarak
         açılır. Bir bilgisayarda yaptığınız değişiklik diğerinde de görünür.</p>
       <p>Gerekenler: asıl bilgisayarınız, Telegram yüklü telefonunuz ve TgDisk parolanız.</p>
     </div>
@@ -43,9 +43,11 @@
     <div class="installed" id="installed-panel" data-kod="S-0008" hidden>
       <p id="drive-status"></p>
       <div class="drive-row">
-        <label for="drive-letter">Sürücü harfi</label>
+        <label for="drive-letter" data-os-text="drive-label">Sürücü harfi</label>
         <select id="drive-letter"></select>
-        <button type="button" class="secondary" id="drive-letter-save">Harfi değiştir</button>
+        <input id="drive-folder" autocomplete="off" spellcheck="false" hidden>
+        <button type="button" class="secondary" id="drive-letter-save"
+                data-os-text="drive-save">Harfi değiştir</button>
       </div>
       <p class="warn" id="cache-missing" hidden></p>
       <div class="drive-row">
@@ -62,9 +64,9 @@
       <p><button type="button" class="secondary" id="start-now" hidden></button></p>
       <label class="check" id="autostart-installed-row">
         <input type="checkbox" id="autostart-installed">
-        <span>T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
+        <span data-os-text="autostart-label">T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
       </label>
-      <p class="muted" id="autostart-foreign" hidden>Windows açılışı başka bir TgDisk kurulumunu
+      <p class="muted" id="autostart-foreign" data-os-text="autostart-foreign" hidden>Windows açılışı başka bir TgDisk kurulumunu
         başlatıyor; buradan değiştirilmez.</p>
       <p><button type="button" class="link" id="show-code">Kurulum kodunu göster</button>
         (başka bir bilgisayarı eklemek için)</p>
@@ -225,11 +227,11 @@
   <!-- 6 -->
   <section data-page="kurulum" data-name="Ayarlar" data-kod="S-0006" hidden>
     <h1>Son ayar</h1>
-    <p>Parolanız bu bilgisayarda Windows hesabınıza bağlı olarak saklanır; T: açılırken
+    <p id="remember-note" data-os-text="remember-note">Parolanız bu bilgisayarda Windows hesabınıza bağlı olarak saklanır; T: açılırken
       sorulmaz.</p>
     <label class="check" id="autostart-row">
       <input type="checkbox" id="autostart" checked>
-      <span>T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
+      <span data-os-text="autostart-label">T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
     </label>
     <div class="drive-row" id="setup-cache-row" hidden>
       <label for="setup-cache-disk">Geçici dosyalar</label>

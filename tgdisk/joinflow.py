@@ -106,9 +106,12 @@ def finish_join(paths: Paths, master: bytes, *, remember: bool, autostart: bool,
     tektir: varsayılan dışı veri klasörü (deneme) asıl kurulumun kaydını ezmez. Hatırlanan
     anahtar olmadan arka planda açılış çalışamayacağı için o durumda açılış kaydı yazılmaz."""
     remembered = False
-    if remember and sys.platform == "win32":
-        save_remembered(paths, master, read_vault(paths))
-        remembered = True
+    if remember and (sys.platform == "win32" or sys.platform.startswith("linux")):
+        try:
+            save_remembered(paths, master, read_vault(paths))
+            remembered = True
+        except OSError:              # Linux: parola kasası yok/kilitli; açılışta parola sorulur
+            remembered = False
     if not autostart or not remembered:
         return FinishResult(remembered, "off", False)
     if not is_default_home(paths):
