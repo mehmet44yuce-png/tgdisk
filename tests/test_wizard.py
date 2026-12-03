@@ -115,6 +115,26 @@ class FakePlatform:
     def open_url(self, url):
         self.opened.append(url)
 
+    used_letters = ("C:", "D:", "T:")
+    copied: list = []
+    windows: list = []
+    stops = 0
+
+    def free_letters(self, current):
+        return [f"{c}:" for c in "DEFGHIJKLMNOPQRSTUVWXYZ"
+                if f"{c}:" == current or f"{c}:" not in self.used_letters]
+
+    def stop_drive(self, paths):
+        self.stops += 1
+        return True
+
+    def copy_text(self, text):
+        self.copied = self.copied + [text]
+        return True
+
+    def launch_window(self, name, paths):
+        self.windows = self.windows + [name]
+
 
 @pytest.fixture
 def store(tmp_path):
@@ -495,3 +515,57 @@ def test_log_never_contains_secrets(make):
                "yanlis-iki", PAROLA, "yanlis-parola", "oturum-xyz"]
     for s in secrets:
         assert s not in log, s
+
+
+# ------------------------------------------------------------------ sürücü harfi, kodlar, pencereler
+
+def test_installed_state_lists_free_letters_with_current(make):
+    w = make()
+    _installed_home(w)
+    s = w.state()
+    assert s["drive"] == "T:"
+    assert "T:" in s["free_letters"]                      # kendi harfi kullanımda ama seçilebilir
+    assert "C:" not in s["free_letters"] and "D:" not in s["free_letters"]
+    assert "E:" in s["free_letters"]
+
+
+def test_set_drive_letter_saves_and_restarts_running_drive(make):
+    w = make()
+    _installed_home(w)
+    w.plat.running = True
+    r = w.set_drive_letter("e:")
+    assert r == {"ok": True, "drive": "E:", "restart": True}
+    assert load_config(w.paths_).mount_drive == "E:"
+    assert w.plat.stops == 1                              # açık sürücü kapanıp yeni harfle açılacak
+
+
+def test_set_drive_letter_when_closed_only_saves(make):
+    w = make()
+    _installed_home(w)
+    r = w.set_drive_letter("X:")
+    assert r["ok"] is True and r["restart"] is False and w.plat.stops == 0
+    assert load_config(w.paths_).mount_drive == "X:"
+
+
+@pytest.mark.parametrize("bad", ["D:", "C:", "A:", "TT:", "1:", ""])
+def test_set_drive_letter_refuses_used_or_invalid(make, bad):
+    w = make()
+    _installed_home(w)
+    r = w.set_drive_letter(bad)
+    assert r["ok"] is False and r["error"]
+    assert load_config(w.paths_).mount_drive == "T:"
+
+
+def test_set_drive_letter_refused_before_join(make):
+    w = make()
+    assert w.set_drive_letter("E:")["ok"] is False
+
+
+def test_copy_text_and_open_updates_window(make):
+    w = make()
+    assert w.copy_text("S-0003")["ok"] is True
+    assert w.plat.copied == ["S-0003"]
+    assert w.copy_text("x" * 500)["ok"] is False           # yalnız kısa kodlar kopyalanır
+    assert w.open_window("guncellemeler")["ok"] is True
+    assert w.plat.windows == ["guncellemeler"]
+    assert w.open_window("bilinmeyen")["ok"] is False

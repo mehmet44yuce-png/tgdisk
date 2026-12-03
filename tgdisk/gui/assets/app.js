@@ -32,10 +32,29 @@ function show(name) {
   $("next").hidden = name === "giris";
   $("back").hidden = !["kod", "giris", "kanal", "parola"].includes(name);
   $("extra").hidden = true;
+  setKod();
   setError("");
   const first = pages[current].querySelector("input, textarea");
   if (first) first.focus();
 }
+
+// sayfa kodu (S-0001 ...): kurulu bilgisayar görünümünde S-0008
+function setKod() {
+  const panel = $("installed-panel");
+  const kod = page() === "baslangic" && !panel.hidden ? panel.dataset.kod
+    : pages[current].dataset.kod;
+  $("page-kod").textContent = kod;
+}
+
+$("page-kod").addEventListener("click", async () => {
+  const chip = $("page-kod");
+  const kod = chip.textContent;
+  const r = await api().copy_text(kod);
+  chip.textContent = r && r.ok ? "Kopyalandı" : kod;
+  setTimeout(() => { chip.textContent = kod; }, 1500);
+});
+
+$("open-updates").addEventListener("click", () => api().open_window("guncellemeler"));
 
 function setError(msg) {
   const el = pages[current].querySelector(".error");
@@ -63,6 +82,7 @@ async function init() {
   const r = await api().state();
   if (!r.ok) { setError(r.error); return; }
   info = r;
+  $("band-version").textContent = r.version;
   $("winfsp-note").hidden = r.winfsp;
   $("autostart-row").hidden = !r.default_home;
   if (r.installed) renderInstalled(r);
@@ -86,6 +106,11 @@ function renderInstalled(r) {
   $("autostart-installed").checked = r.autostart === "on";
   $("autostart-foreign").hidden = !r.default_home || r.autostart !== "foreign";
   $("remember-box").hidden = r.remembered;
+  const sel = $("drive-letter");
+  sel.replaceChildren(...(r.free_letters || [drive]).map((l) => new Option(l, l, false, l === drive)));
+  sel.disabled = !r.default_home;
+  $("drive-letter-save").hidden = !r.default_home;
+  setKod();
   const extra = $("extra");
   extra.hidden = r.winfsp || !r.default_home;
   extra.textContent = "WinFsp'i kur";
@@ -130,6 +155,27 @@ $("remember-btn").addEventListener("click", async () => {
     $("remember-pw").value = "";
     refreshInstalled();
   }
+});
+
+$("drive-letter-save").addEventListener("click", async () => {
+  const letter = $("drive-letter").value;
+  const r = await call(() => api().set_drive_letter(letter));
+  if (!r) return;
+  if (!r.restart) { refreshInstalled(); return; }
+  // açık sürücü kapanıyor (bekleyen yüklemeler bitince); kapanınca yeni harfle aç
+  $("drive-status").textContent = `Sürücü kapanıyor, sonra ${r.drive} olarak açılacak. ` +
+    "Bekleyen yüklemeler varsa bitmeleri beklenir.";
+  for (let i = 0; i < 600; i++) {
+    await new Promise((res) => setTimeout(res, 2000));
+    const s = await api().state();
+    if (s.ok && !s.running) {
+      const st = await call(() => api().start_now());
+      if (st && st.started) waitForDrive(st.drive, 0, $("drive-status"));
+      else refreshInstalled();
+      return;
+    }
+  }
+  refreshInstalled();
 });
 
 $("show-code").addEventListener("click", async () => {

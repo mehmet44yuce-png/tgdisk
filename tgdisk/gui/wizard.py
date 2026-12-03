@@ -15,6 +15,7 @@ import asyncio
 import concurrent.futures
 import functools
 import queue
+import re
 import threading
 from datetime import datetime
 from typing import Any, Callable
@@ -23,7 +24,7 @@ from .. import __version__, crypto
 from ..app import AppError, read_vault
 from ..autostart import has_remembered_key
 from ..backends.base import BackendError
-from ..config import Config, Paths, load_config
+from ..config import Config, Paths, load_config, save_config
 from ..joinflow import (Channel, check_fresh, finish_join, is_default_home, join_from_backend,
                         list_channels, preferred_index, use_channel)
 from ..remember import save_remembered
@@ -239,7 +240,44 @@ class Wizard:
                 out["drive"] = load_config(self._paths).mount_drive
             except (OSError, ValueError):       # yarım kurulum: ayar dosyası yok / bozuk
                 out["drive"] = Config().mount_drive
+            out["free_letters"] = self._plat.free_letters(out["drive"])
         return out
+
+    @_step
+    def set_drive_letter(self, letter: str) -> dict:
+        """Sürücü harfini değiştirir. Açık sürücü kapanır (bekleyen yüklemeler bitince);
+        pencere `restart` görünce kapanmasını bekleyip yeni harfle açar."""
+        self._require_installed()
+        self._require_default_home()
+        drive = (letter or "").strip().upper()
+        if not re.fullmatch(r"[D-Z]:", drive):
+            raise WizardError("Geçerli bir sürücü harfi seçin (D: ile Z: arası).")
+        cfg = load_config(self._paths)
+        if drive not in self._plat.free_letters(cfg.mount_drive):
+            raise WizardError(f"{drive} bu bilgisayarda kullanımda. Başka bir harf seçin.")
+        running = drive != cfg.mount_drive and bool(self._plat.drive_running(self._paths))
+        cfg.mount_drive = drive
+        save_config(self._paths, cfg)
+        if running:
+            self._plat.stop_drive(self._paths)
+        return {"ok": True, "drive": drive, "restart": running}
+
+    @_step
+    def copy_text(self, text: str) -> dict:
+        """Sayfa/pencere kodunu panoya kopyalar."""
+        if not isinstance(text, str) or not 0 < len(text) <= 64:
+            raise WizardError("Kopyalanacak kod geçersiz.")
+        if not self._plat.copy_text(text):
+            raise WizardError("Panoya kopyalanamadı.")
+        return {"ok": True}
+
+    @_step
+    def open_window(self, name: str) -> dict:
+        from .windows import WINDOWS
+        if name not in WINDOWS:
+            raise WizardError("Bilinmeyen pencere.")
+        self._plat.launch_window(name, self._paths)
+        return {"ok": True}
 
     @_step
     def set_code(self, code: str) -> dict:

@@ -1,0 +1,14 @@
+[
+  {"kod": "S-0001", "ad": "Başlangıç", "yer": "Kurulum sihirbazı"},
+  {"kod": "S-0002", "ad": "Kurulum kodu", "yer": "Kurulum sihirbazı"},
+  {"kod": "S-0003", "ad": "Telegram girişi", "yer": "Kurulum sihirbazı"},
+  {"kod": "S-0004", "ad": "Kanal", "yer": "Kurulum sihirbazı"},
+  {"kod": "S-0005", "ad": "Parola", "yer": "Kurulum sihirbazı"},
+  {"kod": "S-0006", "ad": "Ayarlar", "yer": "Kurulum sihirbazı"},
+  {"kod": "S-0007", "ad": "Bitti", "yer": "Kurulum sihirbazı"},
+  {"kod": "S-0008", "ad": "Kurulu bilgisayar", "yer": "Kurulum sihirbazı (kurulu bilgisayarda)"},
+  {"kod": "P-0001", "ad": "Güncellemeler", "yer": "Tepsi simgesi > Güncellemeler"},
+  {"kod": "P-0002", "ad": "Yeni sürüm", "yer": "Tepsi simgesi > Güncelleme var"},
+  {"kod": "P-0003", "ad": "Toplu yükleme uyarısı", "yer": "Tepsi simgesi > Toplu yükleme"},
+  {"kod": "P-0004", "ad": "Sürücüyü kapat", "yer": "Tepsi simgesi > Sürücüyü kapat"}
+]
