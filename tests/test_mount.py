@@ -98,6 +98,83 @@ def test_pending_uploads_from_vfs_stats():
     assert pending_uploads({}) == 0
 
 
+def _cache_entry(cache, ns, rel, data, dirty):
+    f = cache / "vfs" / ns / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(data)
+    m = cache / "vfsMeta" / ns / rel
+    m.parent.mkdir(parents=True, exist_ok=True)
+    m.write_text('{\n\t"ModTime": "2026-12-03T08:19:09.0408372+03:00",\n\t"Size": %d,\n'
+                 '\t"Dirty": %s\n}' % (len(data), "true" if dirty else "false"), encoding="utf-8")
+    return f, m
+
+
+async def test_stranded_uploads_from_old_cache_namespace_are_recovered(tmp_path, disk):
+    """rclone her oturumda yeni bir ön bellek klasörü açar: kapanırken yüklenmemiş kalan
+    dosyalar eskisinde sahipsiz kalıyordu. Açılışta (rclone başlamadan) Telegram'a yüklenir,
+    eski klasörler silinir (ön bellek sınırına sayılmadan büyüyorlardı)."""
+    from tgdisk.mount import recover_stranded
+    cache = tmp_path / "cache"
+    old = "：webdav{8ZPkM}"
+    _cache_entry(cache, old, "klasor/kayip.bin", b"kurtarilacak" * 1000, dirty=True)
+    _cache_entry(cache, old, "temiz.bin", b"zaten-yuklu", dirty=False)
+    _cache_entry(cache, "：webdav{Br7ur}", "ikinci.bin", b"baska-oturum", dirty=True)
+    await disk.mkdir("/klasor")
+    got = await recover_stranded(cache, disk)
+    assert sorted(got) == ["/ikinci.bin", "/klasor/kayip.bin"]
+    out = tmp_path / "geri.bin"
+    await disk.get("/klasor/kayip.bin", out)
+    assert out.read_bytes() == b"kurtarilacak" * 1000
+    assert "temiz.bin" not in [n.name for n in disk.ls("/")]   # temiz girdi zaten Telegram'da
+    assert list((cache / "vfs").iterdir()) == [] and list((cache / "vfsMeta").iterdir()) == []
+
+
+async def test_stranded_namespace_with_unreadable_meta_is_kept(tmp_path, disk):
+    from tgdisk.mount import recover_stranded
+    cache = tmp_path / "cache"
+    ns = "：webdav{BOZUK}"
+    _cache_entry(cache, ns, "iyi.bin", b"iyi-dosya", dirty=True)
+    f, m = _cache_entry(cache, ns, "bilinmez.bin", b"belki-yuklenmemis", dirty=True)
+    m.write_text("{bozuk", encoding="utf-8")
+    assert await recover_stranded(cache, disk) == ["/iyi.bin"]
+    assert f.exists() and m.exists()                    # okunamayan kayıt: silinmez
+
+
+async def test_stranded_recovery_failure_keeps_entries(tmp_path, disk, monkeypatch):
+    from tgdisk.mount import recover_stranded
+    cache = tmp_path / "cache"
+    f, m = _cache_entry(cache, "：webdav{X}", "a.bin", b"veri" * 10, dirty=True)
+
+    async def boom(*a, **k):
+        raise ConnectionError("telegram yok")
+    monkeypatch.setattr(disk, "put_stream", boom)
+    with pytest.raises(ConnectionError):
+        await recover_stranded(cache, disk)
+    assert f.exists() and m.exists()                    # sonraki açılışta yeniden denenir
+
+
+async def test_stranded_recovery_creates_missing_folders_and_keeps_versions(tmp_path, disk):
+    from tgdisk.mount import recover_stranded
+    cache = tmp_path / "cache"
+    old = "：webdav{AAAA}"
+    await disk.mkdir("/a")
+    src = tmp_path / "eski.txt"
+    src.write_bytes(b"eski")
+    await disk.put(src, "/a/dosya.txt")
+    _cache_entry(cache, old, "a/dosya.txt", b"yeni-surum", dirty=True)
+    _cache_entry(cache, old, "yeni/alt/x.txt", b"x" * 20, dirty=True)
+    got = await recover_stranded(cache, disk)
+    assert sorted(got) == ["/a/dosya.txt", "/yeni/alt/x.txt"]
+    out = tmp_path / "o"
+    await disk.get("/a/dosya.txt", out)
+    assert out.read_bytes() == b"yeni-surum"            # eski sürüm çöp kutusunda kalır
+
+
+async def test_stranded_recovery_with_no_cache_is_noop(tmp_path, disk):
+    from tgdisk.mount import recover_stranded
+    assert await recover_stranded(tmp_path / "yok", disk) == []
+
+
 def test_find_rclone_explicit_path(tmp_path):
     exe = tmp_path / "rclone.exe"
     exe.write_bytes(b"")

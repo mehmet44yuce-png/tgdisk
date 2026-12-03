@@ -71,9 +71,53 @@ def winfsp_installed() -> bool:
     return False
 
 
+async def recover_stranded(cache_dir: Path, disk, say=print) -> list[str]:
+    """rclone başlamadan önce çağrılır. rclone her oturumda yeni bir ön bellek klasörü
+    (`:webdav{xxxx}`) açar; kapanırken Telegram'a gönderilmemiş dosyalar eski klasörde
+    sahipsiz kalır ve eski klasörler ön bellek sınırına sayılmadan büyür. Bu yüzden: her
+    eski klasördeki yüklenmemiş dosyayı Telegram'a yükler (aynı adlı dosya varsa yeni sürüm
+    olur, eskisi çöp kutusuna gider), sonra klasörü siler. Dönüş: kurtarılan yollar."""
+    meta_root = Path(cache_dir) / "vfsMeta"
+    if not meta_root.is_dir():
+        return []
+    done: list[str] = []
+    for ns in sorted(meta_root.iterdir()):
+        if not ns.is_dir():
+            continue
+        keep = False                      # okunamayan kayıt varsa klasör silinmez
+        for meta in sorted(p for p in ns.rglob("*") if p.is_file()):
+            try:
+                info = json.loads(meta.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                keep = True
+                continue
+            if not info.get("Dirty"):
+                continue
+            rel = meta.relative_to(ns)
+            data = Path(cache_dir) / "vfs" / ns.name / rel
+            if not data.is_file():
+                continue
+            remote = "/" + rel.as_posix()
+            parent = remote.rsplit("/", 1)[0] or "/"
+            if parent != "/":
+                await disk.mkdir(parent, parents=True)
+            with open(data, "rb") as f:
+                await disk.put_stream(f, data.stat().st_size, remote, data.stat().st_mtime)
+            data.unlink(missing_ok=True)
+            meta.unlink(missing_ok=True)
+            done.append(remote)
+            say(f"Kurtarıldı (önceki oturumdan yüklenmemiş kalmıştı): {remote}")
+        if not keep:                      # eski oturumun ön belleği: yer açılsın
+            shutil.rmtree(Path(cache_dir) / "vfs" / ns.name, ignore_errors=True)
+            shutil.rmtree(ns, ignore_errors=True)
+    return done
+
+
 def rclone_args(rclone: str, drive: str, cache_dir: Path, cache_size: str,
                 rc_port: int, log_file: Path) -> list[str]:
     return [
+        # rclone ön bellek klasörünü bağlantı ayarlarından (port, jeton) türetir: her oturumda
+        # yeni bir klasör açılır. Eski oturumlarda yüklenmemiş kalanları recover_stranded alır.
         rclone, "mount", ":webdav:", drive,
         "--vfs-cache-mode", "full",          # yazılanlar önce yerel ön belleğe
         "--vfs-cache-max-size", cache_size,
@@ -232,6 +276,11 @@ async def run_mount(app: App, say=print, interactive: bool = True) -> None:
         raise MountError(f"{drive} sürücüsü zaten kullanımda")
     cache_dir = Path(cfg.mount_cache_dir) if cfg.mount_cache_dir else app.paths.home / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        await recover_stranded(cache_dir, app.disk, say)
+    except Exception as e:  # noqa: BLE001 - girdiler yerinde kalır, sonraki açılışta yeniden
+        say(f"Uyarı: önceki oturumdan kalan yüklemeler şimdi gönderilemedi ({e}); "
+            "sonraki açılışta yeniden denenecek.")
     log_file = app.paths.home / "rclone.log"
     conf = app.paths.home / "rclone.conf"
     conf.touch(exist_ok=True)
