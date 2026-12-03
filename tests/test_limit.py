@@ -33,6 +33,18 @@ def setup(tmp_path):
     idx.close()
 
 
+def test_risk_choice_survives_queue_not_yet_seen(setup):
+    """Kopya yeni başlarken (kuyruk henüz 0 görünürken) seçilen 'risk' silinmez;
+    yalnız dolu kuyruk boşalınca sıfırlanır."""
+    _, lim, clock, home = setup
+    (home / "toplu.json").write_text(json.dumps({"secim": "risk", "zaman": clock.now}))
+    lim.set_queue(0, 0)
+    assert lim.mode() == "risk"
+    lim.set_queue(5 * GIB, 3)
+    lim.set_queue(0, 0)
+    assert json.loads((home / "toplu.json").read_text()) == {}
+
+
 def test_cli_bulk_warning_only_when_over_limit(setup):
     from tgdisk.limit import bulk_warning
     idx, lim, clock, _ = setup

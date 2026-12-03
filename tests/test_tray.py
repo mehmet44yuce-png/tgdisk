@@ -247,6 +247,43 @@ async def test_waiting_tray_is_single_and_stoppable(tmp_path, monkeypatch):
     assert not (tmp_path / "mount.stop").exists()       # sonraki açılışı durdurmasın
 
 
+async def test_stop_does_not_claim_closed_while_process_lives(tmp_path, monkeypatch, capsys):
+    """Açılış kurtarması sürerken süreç durmazsa `stop` 'kapandı' demez, isteği silmez."""
+    import argparse
+    from tgdisk import cli
+    from tgdisk.app import InstanceLock
+    monkeypatch.setattr(cli, "STOP_WAIT_SECONDS", 0.3)
+    lock = InstanceLock(tmp_path / "tepsi.lock")
+    lock.acquire()
+    try:
+        with pytest.raises(SystemExit):
+            await cli.cmd_stop(argparse.Namespace(only_ours=False), Paths(tmp_path))
+    finally:
+        lock.release()
+    assert "kapandı" not in capsys.readouterr().out.replace("kapanmadı", "")
+    assert (tmp_path / "mount.stop").exists()
+
+
+async def test_stale_stop_request_from_last_boot_is_ignored(tmp_path, monkeypatch):
+    import sys
+    from tgdisk import cli
+    (tmp_path / "mount.stop").write_text("")            # önceki oturumdan kalmış
+    fakes, calls = [], []
+    _no_key(monkeypatch, fakes)
+    monkeypatch.setattr(cli, "load_remembered", lambda p, v: calls.append(1))
+    out, err = sys.stdout, sys.stderr
+
+    async def stop_soon():
+        await asyncio.sleep(0.3)
+        (tmp_path / "mount.stop").write_text("")
+
+    try:
+        await asyncio.gather(cli._mount_background(Paths(tmp_path), run=None), stop_soon())
+    finally:
+        sys.stdout, sys.stderr = out, err
+    assert len(calls) > 1                               # hemen çıkmadı
+
+
 async def test_background_without_remembered_key_shows_error_in_tray(tmp_path, monkeypatch):
     """Review Focus 4: hatırlanan anahtar yokken tepsi yine gelir ve nedeni söyler."""
     from tgdisk import cli

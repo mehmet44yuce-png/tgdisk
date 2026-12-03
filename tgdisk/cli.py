@@ -384,10 +384,13 @@ async def cmd_mount(args, paths: Paths) -> None:
     if args.drive or args.cache_dir:
         save_config(paths, cfg)
 
-    async def run(app: App, on_status=None):
-        await run_mount(app, interactive=not args.background, on_status=on_status)
+    async def run(app: App, on_status=None, quit_event=None):
+        await run_mount(app, interactive=not args.background, on_status=on_status,
+                        quit_event=quit_event)
 
     if not args.background:
+        from .mount import stop_file
+        stop_file(paths.home).unlink(missing_ok=True)     # önceki oturumdan kalmış istek
         await with_app(paths, run)
         return
     await _mount_background(paths, run)
@@ -396,6 +399,7 @@ async def cmd_mount(args, paths: Paths) -> None:
 # Sihirbaz parolayı hatırlatıp sürücüyü başlatınca yeni kopya çıkar (tek simge); bekleyen
 # kopya anahtarı birkaç saniye içinde görüp sürücüyü açar.
 KEY_RETRY_SECONDS = 5
+STOP_WAIT_SECONDS = 600     # `stop`: simge süreci bu kadar içinde kapanmazsa vazgeç (istek kalır)
 
 
 def make_tray(paths: Paths, on_action):
@@ -413,6 +417,8 @@ async def _mount_background(paths: Paths, run) -> None:
         tray_lock.acquire()          # tek simge: ikinci kopya günlüğe dokunmadan hemen çıkar
     except AlreadyRunning:
         return
+    from .mount import stop_file
+    stop_file(paths.home).unlink(missing_ok=True)   # önceki oturumdan kalmış istek: yok say
     log_path = paths.home / "mount.log"
     if log_path.exists() and log_path.stat().st_size > 1024 * 1024:
         log_path.replace(log_path.with_suffix(".log.old"))
@@ -511,7 +517,7 @@ async def _background_loop(paths: Paths, run, ctl, stamp) -> None:
                 return
             continue
         try:
-            await run(app, ctl.on_status)
+            await run(app, ctl.on_status, ctl.quit)
             stamp("durduruldu")
             return
         except Exception as e:  # noqa: BLE001 - sürücü koptu: yeniden bağla
@@ -566,9 +572,13 @@ async def cmd_stop(args, paths: Paths) -> None:
                 print("Açık TgDisk başka bir kuruluma ait; dokunulmadı.")
                 sys.exit(4)
         stop_file(paths.home).touch()
-        for _ in range(60):
-            if not _tray_running(paths):
-                break
+        end = time.monotonic() + STOP_WAIT_SECONDS
+        while _tray_running(paths) or _is_running(paths):
+            if time.monotonic() > end:
+                # açılış kurtarması sürüyor olabilir: istek yerinde kalır, süreç görünce kapanır
+                print("TgDisk henüz kapanmadı (önceki oturumdan kalan dosyaları gönderiyor "
+                      "olabilir); kapatma isteği bekliyor.")
+                sys.exit(5)
             await asyncio.sleep(0.5)
         stop_file(paths.home).unlink(missing_ok=True)
         print("TgDisk kapandı.")

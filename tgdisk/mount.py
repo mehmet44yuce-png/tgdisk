@@ -71,7 +71,23 @@ def winfsp_installed() -> bool:
     return False
 
 
-async def recover_stranded(cache_dir: Path, disk, say=print, limiter=None) -> list[str]:
+def _recovered_name(index, remote: str) -> str:
+    """'/k/a.txt' → '/k/a (kurtarılan).txt' (o da varsa sayı eklenir)."""
+    parent, name = remote.rsplit("/", 1)
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem:
+        stem, ext, dot = name, "", ""
+    n = 1
+    while True:
+        tag = " (kurtarılan)" if n == 1 else f" (kurtarılan {n})"
+        cand = f"{parent}/{stem}{tag}{dot}{ext}"
+        if index.try_resolve(cand) is None:
+            return cand
+        n += 1
+
+
+async def recover_stranded(cache_dir: Path, disk, say=print, limiter=None,
+                           home: Path | None = None) -> list[str]:
     """rclone başlamadan önce çağrılır. rclone her oturumda yeni bir ön bellek klasörü
     (`:webdav{xxxx}`) açar; kapanırken Telegram'a gönderilmemiş dosyalar eski klasörde
     sahipsiz kalır ve eski klasörler ön bellek sınırına sayılmadan büyür. Bu yüzden: her
@@ -97,10 +113,17 @@ async def recover_stranded(cache_dir: Path, disk, say=print, limiter=None) -> li
             data = Path(cache_dir) / "vfs" / ns.name / rel
             if not data.is_file():
                 continue
+            if home is not None and stop_file(home).exists():
+                return done               # kapatma istendi: kalanlar yerinde kalır
             if limiter is not None and limiter.allow(data.stat().st_size) > 0:
                 keep = True               # günlük sınır dolu: sonraki açılışta sırası gelir
                 continue
             remote = "/" + rel.as_posix()
+            current = disk.index.try_resolve(remote)
+            if current is not None and (current.is_dir
+                                        or current.mtime >= data.stat().st_mtime):
+                # o arada daha yeni bir kopya kaydedilmiş: üstüne geçme, yanına koy
+                remote = _recovered_name(disk.index, remote)
             parent = remote.rsplit("/", 1)[0] or "/"
             if parent != "/":
                 await disk.mkdir(parent, parents=True)
@@ -288,7 +311,8 @@ class _Server(uvicorn.Server):
 # ---------------------------------------------------------------- çalıştırma
 
 
-async def run_mount(app: App, say=print, interactive: bool = True, on_status=None) -> None:
+async def run_mount(app: App, say=print, interactive: bool = True, on_status=None,
+                    quit_event=None) -> None:
     cfg = app.cfg
     if not winfsp_installed():
         raise MountError("WinFsp kurulu değil. Kurmak için: winget install WinFsp.WinFsp")
@@ -301,7 +325,7 @@ async def run_mount(app: App, say=print, interactive: bool = True, on_status=Non
     from .limit import Limiter
     limiter = Limiter(app.index, cfg, app.paths.home, cache_dir=cache_dir)
     try:
-        await recover_stranded(cache_dir, app.disk, say, limiter=limiter)
+        await recover_stranded(cache_dir, app.disk, say, limiter=limiter, home=app.paths.home)
     except Exception as e:  # noqa: BLE001 - girdiler yerinde kalır, sonraki açılışta yeniden
         say(f"Uyarı: önceki oturumdan kalan yüklemeler şimdi gönderilemedi ({e}); "
             "sonraki açılışta yeniden denenecek.")
@@ -340,7 +364,8 @@ async def run_mount(app: App, say=print, interactive: bool = True, on_status=Non
         say("Uyarı: pencere çarpıyla kapatılırsa sürücü askıda kalabilir; Ctrl+C kullanın.")
 
     home = app.paths.home
-    stop_file(home).unlink(missing_ok=True)       # eski bir durdurma isteği kalmasın
+    # eski durdurma isteği süreç başında silinir (cli); burada silinirse açılış sırasında
+    # gelen gerçek istek kaybolurdu
     rc = httpx.AsyncClient(base_url=f"http://127.0.0.1:{rc_port}", auth=(rc_user, rc_pass),
                            timeout=10)
     sync_stop = asyncio.Event()
@@ -363,7 +388,7 @@ async def run_mount(app: App, say=print, interactive: bool = True, on_status=Non
             say(f"{drive} sürücüsü hazır.")
         try:
             await _watch(proc, rc, say, home, drive, status, limiter=limiter,
-                         cache_dir=cache_dir, on_status=on_status)
+                         cache_dir=cache_dir, on_status=on_status, quit_event=quit_event)
         except asyncio.CancelledError:
             pass
         await _drain(proc, rc, say, home, drive, status)
@@ -418,13 +443,13 @@ QUEUE_SCAN_EVERY = 15          # ön bellek taraması ~30 sn'de bir (her turda d
 
 async def _watch(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
                  drive: str, sync_status=lambda: {}, limiter=None, cache_dir: Path | None = None,
-                 on_status=None) -> None:
+                 on_status=None, quit_event=None) -> None:
     """Sürücü açıkken: bekleyen yüklemeleri ve Telegram'ın bekletmesini gösterir;
     `tgdisk stop` isteği gelince döner. limiter verilirse rclone kuyruğu günlük sınıra
     beslenir; on_status (tepsi) her turda durum sözlüğünü alır."""
     last, told_wait, turn, queued = 0, 0.0, 0, (0, 0)
     while proc.poll() is None:
-        if stop_file(home).exists():
+        if stop_file(home).exists() or (quit_event is not None and quit_event.is_set()):
             stop_file(home).unlink(missing_ok=True)
             say("Durdurma isteği alındı.")
             return

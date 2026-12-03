@@ -193,6 +193,52 @@ async def test_stranded_recovery_respects_daily_limit(tmp_path, disk):
     assert await recover_stranded(cache, disk, limiter=lim) == ["/bekle.bin"]
 
 
+async def test_recovered_file_never_replaces_a_newer_copy(tmp_path, disk):
+    """Bekletilen eski kopya, kullanıcının sonradan kaydettiği yeni sürümün üstüne geçmez."""
+    import os as _os
+    from tgdisk.mount import recover_stranded
+    cache = tmp_path / "cache"
+    f, _ = _cache_entry(cache, "：webdav{N}", "a.txt", b"eski-icerik", dirty=True)
+    _os.utime(f, (1_000_000, 1_000_000))                     # önbellekteki kopya eski
+    src = tmp_path / "yeni.txt"
+    src.write_bytes(b"yeni-icerik")
+    await disk.put(src, "/a.txt")
+    got = await recover_stranded(cache, disk)
+    assert got == ["/a (kurtarılan).txt"]
+    out = tmp_path / "o"
+    await disk.get("/a.txt", out)
+    assert out.read_bytes() == b"yeni-icerik"
+    await disk.get("/a (kurtarılan).txt", out)
+    assert out.read_bytes() == b"eski-icerik"
+
+
+async def test_recovery_stops_between_files_on_stop_request(tmp_path, disk):
+    from tgdisk.mount import recover_stranded, stop_file
+    cache = tmp_path / "cache"
+    f, m = _cache_entry(cache, "：webdav{S}", "x.bin", b"x" * 10, dirty=True)
+    stop_file(tmp_path).write_text("")
+    assert await recover_stranded(cache, disk, home=tmp_path) == []
+    assert f.exists() and m.exists()
+
+
+async def test_watch_returns_when_tray_quits(tmp_path, monkeypatch):
+    import threading
+    from tgdisk import mount
+
+    async def stats(rc):
+        return {"diskCache": {}}
+    monkeypatch.setattr(mount, "_stats", stats)
+    monkeypatch.setattr(mount, "WATCH_SECONDS", 0.01)
+    quit_ev = threading.Event()
+    quit_ev.set()
+
+    class Proc:
+        def poll(self):
+            return None
+    await asyncio.wait_for(mount._watch(Proc(), None, lambda m: None, tmp_path, "T:",
+                                        quit_event=quit_ev), 3)
+
+
 async def test_drain_waits_only_for_file_in_progress(tmp_path, monkeypatch):
     from tgdisk import mount
 

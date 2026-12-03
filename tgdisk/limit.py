@@ -72,8 +72,11 @@ class Limiter:
 
     def set_queue(self, nbytes: int, files: int) -> None:
         """rclone kuyruğu (sürücü izleyicisi besler). Kuyruk boşalınca toplu iş biter."""
+        had = self.queue_files
         self.queue_bytes, self.queue_files = max(0, int(nbytes)), max(0, int(files))
-        if self.queue_files == 0:
+        # yalnız dolu kuyruk boşalınca: kopya başlarken (kuyruk henüz 0 görünürken) verilen
+        # "riski alıyorum" seçimi silinmesin
+        if self.queue_files == 0 and had > 0:
             data = self._read()
             if data:
                 self._write({})                 # risk seçimi ve "soruldu" sıfırlanır
