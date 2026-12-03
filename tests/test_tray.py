@@ -208,6 +208,45 @@ def test_quit_action_requests_stop(tmp_path):
     assert (tmp_path / "mount.stop").exists() and ctl.quit.is_set()
 
 
+def _no_key(monkeypatch, fakes):
+    from tgdisk import cli
+    monkeypatch.setattr(cli, "read_vault", lambda p: {"v": 1})
+    monkeypatch.setattr(cli, "load_remembered", lambda p, v: None)
+
+    def make(paths, on_action):
+        fakes.append(FakeTray())
+        return fakes[-1]
+    monkeypatch.setattr(cli, "make_tray", make)
+    monkeypatch.setattr(cli, "KEY_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr("tgdisk.updater.check", lambda current, client=None: None)
+
+
+async def test_waiting_tray_is_single_and_stoppable(tmp_path, monkeypatch):
+    """Simge-yalnız süreç (sürücü açılamadı) kilit tutar: ikinci kopya çıkar, `tgdisk stop`
+    kapatır, `status --quiet` açık sayar (kurulum programı onu kapatıp yeniden başlatsın)."""
+    import argparse
+    import sys
+    from tgdisk import cli
+    paths = Paths(tmp_path)
+    fakes = []
+    _no_key(monkeypatch, fakes)
+    out, err = sys.stdout, sys.stderr
+    try:
+        first = asyncio.create_task(cli._mount_background(paths, run=None))
+        for _ in range(100):
+            if fakes and fakes[0].state is not None and fakes[0].state.error:
+                break
+            await asyncio.sleep(0.02)
+        await asyncio.wait_for(cli._mount_background(paths, run=None), 5)   # ikinci kopya
+        assert len(fakes) == 1 and not first.done()
+        await cli.cmd_status(argparse.Namespace(quiet=True), paths)          # çıkış 3 değil
+        await asyncio.wait_for(cli.cmd_stop(argparse.Namespace(only_ours=False), paths), 10)
+        await asyncio.wait_for(first, 5)
+    finally:
+        sys.stdout, sys.stderr = out, err
+    assert not (tmp_path / "mount.stop").exists()       # sonraki açılışı durdurmasın
+
+
 async def test_background_without_remembered_key_shows_error_in_tray(tmp_path, monkeypatch):
     """Review Focus 4: hatırlanan anahtar yokken tepsi yine gelir ve nedeni söyler."""
     from tgdisk import cli

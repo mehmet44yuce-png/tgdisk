@@ -393,7 +393,9 @@ async def cmd_mount(args, paths: Paths) -> None:
     await _mount_background(paths, run)
 
 
-KEY_RETRY_SECONDS = 30
+# Sihirbaz parolayı hatırlatıp sürücüyü başlatınca yeni kopya çıkar (tek simge); bekleyen
+# kopya anahtarı birkaç saniye içinde görüp sürücüyü açar.
+KEY_RETRY_SECONDS = 5
 
 
 def make_tray(paths: Paths, on_action):
@@ -404,9 +406,14 @@ def make_tray(paths: Paths, on_action):
 async def _mount_background(paths: Paths, run) -> None:
     """Penceresiz çalışma (Windows açılışı): çıktı mount.log'a, hata olursa yeniden dener.
     Saatin yanında TgDisk simgesi gelir; sürücü açılamasa da simge nedeni gösterir."""
+    from .app import AlreadyRunning, InstanceLock
     from .tray import TrayController
+    tray_lock = InstanceLock(tray_lock_path(paths))
+    try:
+        tray_lock.acquire()          # tek simge: ikinci kopya günlüğe dokunmadan hemen çıkar
+    except AlreadyRunning:
+        return
     log_path = paths.home / "mount.log"
-    paths.home.mkdir(parents=True, exist_ok=True)
     if log_path.exists() and log_path.stat().st_size > 1024 * 1024:
         log_path.replace(log_path.with_suffix(".log.old"))
     log = open(log_path, "a", encoding="utf-8", buffering=1)
@@ -437,8 +444,25 @@ async def _mount_background(paths: Paths, run) -> None:
             await updates
         if tray is not None and hasattr(tray, "stop"):
             tray.stop()
+        tray_lock.release()
         sys.stdout, sys.stderr = old_out, old_err
         log.close()
+
+
+def tray_lock_path(paths: Paths) -> Path:
+    return paths.home / "tepsi.lock"
+
+
+def _tray_running(paths: Paths) -> bool:
+    """Arka plan süreci (simge) açık mı: sürücü açılamamış olsa da."""
+    from .app import AlreadyRunning, InstanceLock
+    lock = InstanceLock(tray_lock_path(paths))
+    try:
+        lock.acquire()
+    except AlreadyRunning:
+        return True
+    lock.release()
+    return False
 
 
 async def _stop_or_sleep(paths: Paths, ctl, seconds: float) -> bool:
@@ -504,7 +528,8 @@ async def cmd_status(args, paths: Paths) -> None:
     st = read_status(paths.home)
     running = st is not None and _is_running(paths)
     if getattr(args, "quiet", False):           # kurulum programı için: 0 açık, 3 kapalı
-        if not running:
+        # sürücüsü açılamamış simge de açık sayılır: kurulum onu kapatıp yeniden başlatır
+        if not running and not _tray_running(paths):
             sys.exit(3)
         return
     if not running:
@@ -531,7 +556,22 @@ async def cmd_status(args, paths: Paths) -> None:
 async def cmd_stop(args, paths: Paths) -> None:
     from .mount import read_status, stop_file
     if read_status(paths.home) is None or not _is_running(paths):
-        print("Sürücü zaten kapalı.")
+        if not _tray_running(paths):
+            print("Sürücü zaten kapalı.")
+            return
+        # sürücü açılamamış, simge bekliyor (ör. hatırlanan parola yok): onu kapat
+        if getattr(args, "only_ours", False):
+            from .autostart import is_ours
+            if sys.platform == "win32" and not is_ours(paths):
+                print("Açık TgDisk başka bir kuruluma ait; dokunulmadı.")
+                sys.exit(4)
+        stop_file(paths.home).touch()
+        for _ in range(60):
+            if not _tray_running(paths):
+                break
+            await asyncio.sleep(0.5)
+        stop_file(paths.home).unlink(missing_ok=True)
+        print("TgDisk kapandı.")
         return
     if getattr(args, "only_ours", False):
         from .autostart import is_ours
