@@ -105,6 +105,9 @@ function renderInstalled(r) {
   $("start-title").textContent = "TgDisk bu bilgisayarda kurulu";
   $("join-intro").hidden = true;
   $("mode-box").hidden = true;
+  // kurulu bilgisayarda ilerlenecek adım yok: "Adım 1 / 7" yanıltıyordu
+  document.querySelector(".progress").hidden = true;
+  $("band-step").textContent = "Kurulu: ayarlar";
   $("winfsp-note").hidden = true;
   $("installed-panel").hidden = false;
   // kapalı sürücü: ana düğme onu açar (küçük ikincil düğme gözden kaçıyordu)

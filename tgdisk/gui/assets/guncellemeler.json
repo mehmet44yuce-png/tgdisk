@@ -1,5 +1,13 @@
 [
   {
+    "surum": "0.3.2",
+    "tarih": "2026-12-03",
+    "baslik": "Kurulu bilgisayarda daha açık sihirbaz",
+    "maddeler": [
+      {"tur": "duzeltme", "metin": "TgDisk kurulu bilgisayarda sihirbaz artık \"Adım 1 / 7\" göstermiyor; üstte \"Kurulu: ayarlar\" yazar, çünkü burada ilerlenecek adım yoktur.", "yer": "Kurulum Sihirbazı (kurulu bilgisayarda)", "kod": "S-0008"}
+    ]
+  },
+  {
     "surum": "0.3.1",
     "tarih": "2026-12-03",
     "baslik": "Sihirbazdan ilk kurulum ve geçici dosya diski",

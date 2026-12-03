@@ -127,7 +127,7 @@ def test_version_matches_pyproject():
     import tgdisk
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert f'version = "{tgdisk.__version__}"' in pyproject
-    assert tgdisk.__version__ == "0.3.1"
+    assert tgdisk.__version__ == "0.3.2"
 
 
 def test_iss_shows_copyright_line():

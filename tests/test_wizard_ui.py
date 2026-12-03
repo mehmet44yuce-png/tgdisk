@@ -91,6 +91,13 @@ def test_hidden_rows_really_hide():
     assert re.search(r'<label class="check" id="autostart-installed-row"', html)
 
 
+def test_installed_view_does_not_pretend_to_be_step_one():
+    js = _js()
+    body = re.search(r"function renderInstalled\(r\) \{(.*?)\n\}", js, re.S).group(1)
+    assert 'document.querySelector(".progress").hidden = true' in body
+    assert '$("band-step").textContent = "Kurulu: ayarlar"' in body
+
+
 def test_channel_page_can_go_back_and_retry():
     js = _js()
     back = re.search(r"const prev = \{([^}]*)\}", js).group(1)
