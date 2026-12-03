@@ -123,10 +123,10 @@ class WindowApi:
         return {"ok": True}
 
     def copy_text(self, text: str) -> dict:
-        from .platform import copy_to_clipboard
+        from .platform import make_platform
         if not isinstance(text, str) or not 0 < len(text) <= 64:
             return {"ok": False, "error": "Kopyalanacak kod geçersiz."}
-        return {"ok": bool(copy_to_clipboard(text))}
+        return {"ok": bool(make_platform().copy_text(text))}
 
     def progress(self) -> dict:
         return {"ok": True, **self._progress}

@@ -121,7 +121,10 @@ class TrayController:
         self.paths, self.tray = paths, tray
         self.upd = upd or updater
         self._launch = launch
-        self._open_drive = open_drive or (lambda d: os.startfile(d + "\\"))  # noqa: S606
+        if open_drive is None:
+            from .gui.platform import make_platform
+            open_drive = make_platform().open_drive
+        self._open_drive = open_drive
         self.clock = clock
         self.state = TrayState(packaged=bool(self.upd.is_packaged()))
         self.quit = threading.Event()

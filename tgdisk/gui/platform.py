@@ -45,7 +45,16 @@ def _run_elevated_and_wait(exe: str, params: str) -> int | None:
         kernel32.CloseHandle(info.hProcess)
 
 
+def make_platform(app_dir: Path | None = None) -> "Platform":
+    if sys.platform.startswith("linux"):
+        from .platform_linux import LinuxPlatform
+        return LinuxPlatform(app_dir)
+    return Platform(app_dir)
+
+
 class Platform:
+    kind = "windows"
+
     def __init__(self, app_dir: Path | None = None, download_dir: Path | None = None):
         self._app_dir = Path(app_dir) if app_dir else Path(sys.executable).parent
         self._download_dir = (Path(download_dir) if download_dir
