@@ -218,6 +218,7 @@ class Disk:
                     tmp.unlink(missing_ok=True)
                 self.index.add_part(node.id, Part(part_no, msg_id, plain_size, cipher_size))
             self.index.finish_file(node.id, sha.hexdigest())
+            self.index.record_upload(time.time(), size)        # günlük sınır için
         except BaseException:
             self.index.abort_file(node.id)
             try:

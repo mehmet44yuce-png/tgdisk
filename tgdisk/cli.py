@@ -556,13 +556,30 @@ async def cmd_put(args, paths: Paths) -> None:
         target = app.index.try_resolve(dest)
         if target is not None and target.is_dir:
             dest = norm_path(f"{dest}/{src.name}")
+        if src.is_dir() and not args.recursive:
+            raise AppError(f"{src} bir klasör (klasör için -r)")
+        if not getattr(args, "evet", False) and not _confirm_bulk(app, paths, src):
+            print("Vazgeçildi.")
+            return
         if src.is_dir():
-            if not args.recursive:
-                raise AppError(f"{src} bir klasör (klasör için -r)")
             await _put_tree(app, src, dest)
         else:
             await _put_one(app, src, dest)
     await with_app(paths, run)
+
+
+def _confirm_bulk(app: App, paths: Paths, src: Path) -> bool:
+    """Günlük güvenli sınırı aşacak toplu yüklemede sorar (--evet ile sorulmaz)."""
+    from .limit import Limiter, bulk_warning
+    if src.is_dir():
+        sizes = [(Path(r) / f).stat().st_size for r, _, fs in os.walk(src) for f in fs]
+    else:
+        sizes = [src.stat().st_size]
+    msg = bulk_warning(Limiter(app.index, app.cfg, paths.home), sum(sizes), len(sizes))
+    if msg is None:
+        return True
+    print(msg)
+    return input("Devam edilsin mi? [e/H] ").strip().lower() in ("e", "evet")
 
 
 async def _put_one(app: App, src: Path, dest: str) -> None:
@@ -754,6 +771,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("local")
     p.add_argument("remote")
     p.add_argument("-r", "--recursive", action="store_true")
+    p.add_argument("--evet", action="store_true",
+                   help="günlük güvenli sınır aşılsa da sormadan yükle")
     p.set_defaults(fn=cmd_put)
 
     p = sp.add_parser("get", help="indir")

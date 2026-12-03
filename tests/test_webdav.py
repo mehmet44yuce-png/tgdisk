@@ -265,3 +265,61 @@ async def test_delete_goes_to_trash(client, disk):
     assert [n.name for n in disk.index.trash()] == ["a"]
     assert (await client.delete("/a")).status_code == 404
     assert (await client.delete("/")).status_code == 403
+
+
+# ------------------------------------------------------------------ günlük sınır
+
+async def test_upload_is_recorded_for_daily_limit(client, disk):
+    import time
+    before = disk.index.usage_since(time.time() - 60)
+    assert (await client.put("/k.bin", content=b"x" * 1000)).status_code == 201
+    used = disk.index.usage_since(time.time() - 60)
+    assert used == (before[0] + 1000, before[1] + 1)
+
+
+async def test_put_deferred_when_daily_limit_full_then_uploads(tmp_path, disk):
+    """Review Focus 3: sınır dolu → PUT 503 + Retry-After (rclone yeniden dener, dosya
+    kaybolmaz); pencere açılınca aynı dosya yüklenir ve okunur."""
+    import time
+
+    from tgdisk.config import Config
+    from tgdisk.limit import GIB, Limiter
+
+    class Clock:
+        now = time.time()
+
+        def __call__(self):
+            return self.now
+
+    clock = Clock()
+    lim = Limiter(disk.index, Config(gunluk_sinir_gb=1, gunluk_sinir_dosya=2000), tmp_path,
+                  clock=clock, cache_dir=tmp_path)
+    disk.index.record_upload(clock.now - 3600, 1 * GIB)          # bugünün hakkı doldu
+    app = create_app(disk, TOKEN, quota_total=1 << 40, limiter=lim)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://127.0.0.1",
+                                 headers={"Authorization": f"Bearer {TOKEN}"}) as c:
+        r = await c.put("/bekle.bin", content=b"veri" * 100)
+        assert r.status_code == 503
+        assert int(r.headers["retry-after"]) > 0
+        assert (await c.get("/bekle.bin")).status_code == 404
+        clock.now += 24 * 3600                                  # pencere boşaldı
+        assert (await c.put("/bekle.bin", content=b"veri" * 100)).status_code == 201
+        assert (await c.get("/bekle.bin")).content == b"veri" * 100
+
+
+async def test_put_not_deferred_in_risk_mode(tmp_path, disk):
+    import json
+    import time
+
+    from tgdisk.config import Config
+    from tgdisk.limit import GIB, Limiter
+    lim = Limiter(disk.index, Config(gunluk_sinir_gb=1), tmp_path, cache_dir=tmp_path)
+    disk.index.record_upload(time.time() - 10, 1 * GIB)
+    (tmp_path / "toplu.json").write_text(json.dumps({"secim": "risk", "zaman": time.time()}),
+                                         encoding="utf-8")
+    app = create_app(disk, TOKEN, quota_total=1 << 40, limiter=lim)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://127.0.0.1",
+                                 headers={"Authorization": f"Bearer {TOKEN}"}) as c:
+        assert (await c.put("/hemen.bin", content=b"r" * 10)).status_code == 201

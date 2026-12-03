@@ -23,6 +23,14 @@ CREATE TABLE IF NOT EXISTS meta (
     value TEXT NOT NULL
 );
 
+-- Telegram'a yüklenen miktar (günlük sınır için; yalnız bu bilgisayar, eşitlenmez)
+CREATE TABLE IF NOT EXISTS upload_log (
+    ts    REAL NOT NULL,
+    bytes INTEGER NOT NULL,
+    files INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS upload_log_ts ON upload_log(ts);
+
 CREATE TABLE IF NOT EXISTS nodes (
     id          INTEGER PRIMARY KEY,
     uid         TEXT NOT NULL UNIQUE,
@@ -176,6 +184,23 @@ class Index:
 
     def close(self) -> None:
         self.db.close()
+
+    # ------------------------------------------------------------ yükleme kaydı
+
+    def record_upload(self, ts: float, nbytes: int, files: int = 1) -> None:
+        self.db.execute("INSERT INTO upload_log(ts, bytes, files) VALUES (?, ?, ?)",
+                        (ts, int(nbytes), int(files)))
+        # iki günden eskisi gereksiz
+        self.db.execute("DELETE FROM upload_log WHERE ts < ?", (ts - 2 * 86400,))
+
+    def usage_since(self, ts: float) -> tuple[int, int]:
+        row = self.db.execute("SELECT COALESCE(SUM(bytes), 0), COALESCE(SUM(files), 0) "
+                              "FROM upload_log WHERE ts >= ?", (ts,)).fetchone()
+        return int(row[0]), int(row[1])
+
+    def upload_times_since(self, ts: float) -> list[tuple[float, int, int]]:
+        return [(r[0], r[1], r[2]) for r in self.db.execute(
+            "SELECT ts, bytes, files FROM upload_log WHERE ts >= ? ORDER BY ts", (ts,))]
 
     # ------------------------------------------------------------ yardımcılar
 
