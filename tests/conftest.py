@@ -9,6 +9,22 @@ from tgdisk.core import Disk
 from tgdisk.index import Index
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "windows: Windows'a özgü davranış (VBS, exe, sürücü harfi, DPAPI); Linux "
+        "karşılığı *_linux.py testlerinde")
+
+
+def pytest_collection_modifyitems(config, items):
+    import sys
+    if sys.platform == "win32":
+        return
+    skip = pytest.mark.skip(reason="yalnız Windows (Linux karşılığı ayrı testte)")
+    for item in items:
+        if "windows" in item.keywords:
+            item.add_marker(skip)
+
+
 @pytest.fixture
 def master():
     return secrets.token_bytes(32)

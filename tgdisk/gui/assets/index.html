@@ -8,7 +8,7 @@
 </head>
 <body>
 <header class="band">
-  <div class="glyph" aria-hidden="true">T:</div>
+  <div class="glyph" aria-hidden="true" data-os-text="glyph">T:</div>
   <div class="band-text">
     <p class="band-title">TgDisk'i bu bilgisayara kur</p>
     <ol class="progress" aria-label="Kurulum adımları">
@@ -27,7 +27,7 @@
   <section data-page="baslangic" data-name="Başlangıç" data-kod="S-0001">
     <h1 id="start-title">Aynı dosyalar, bu bilgisayarda da</h1>
     <div id="join-intro">
-      <p>Asıl bilgisayarınızdaki TgDisk dosyaları bu bilgisayarda da <b>T:</b> sürücüsü olarak
+      <p data-os-text="join-intro">Asıl bilgisayarınızdaki TgDisk dosyaları bu bilgisayarda da <b>T:</b> sürücüsü olarak
         açılır. Bir bilgisayarda yaptığınız değişiklik diğerinde de görünür.</p>
       <p>Gerekenler: asıl bilgisayarınız, Telegram yüklü telefonunuz ve TgDisk parolanız.</p>
     </div>
@@ -43,11 +43,16 @@
     <div class="installed" id="installed-panel" data-kod="S-0008" hidden>
       <p id="drive-status"></p>
       <div class="drive-row">
-        <label for="drive-letter">Sürücü harfi</label>
+        <label for="drive-letter" data-os-text="drive-label">Sürücü harfi</label>
         <select id="drive-letter"></select>
-        <button type="button" class="secondary" id="drive-letter-save">Harfi değiştir</button>
+        <input id="drive-folder" autocomplete="off" spellcheck="false" hidden>
+        <button type="button" class="secondary" id="drive-letter-save"
+                data-os-text="drive-save">Harfi değiştir</button>
       </div>
       <p class="warn" id="cache-missing" hidden></p>
+      <p class="muted" id="tray-note" hidden>Saatin yanında TgDisk simgesi görünmüyor (bu
+        masaüstü desteklemiyor). Ayarlar ve güncellemeler için uygulama menüsünden
+        <b>TgDisk</b>'i açın.</p>
       <div class="drive-row">
         <label for="cache-disk">Geçici dosyalar</label>
         <select id="cache-disk"></select>
@@ -62,9 +67,9 @@
       <p><button type="button" class="secondary" id="start-now" hidden></button></p>
       <label class="check" id="autostart-installed-row">
         <input type="checkbox" id="autostart-installed">
-        <span>T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
+        <span data-os-text="autostart-label">T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
       </label>
-      <p class="muted" id="autostart-foreign" hidden>Windows açılışı başka bir TgDisk kurulumunu
+      <p class="muted" id="autostart-foreign" data-os-text="autostart-foreign" hidden>Windows açılışı başka bir TgDisk kurulumunu
         başlatıyor; buradan değiştirilmez.</p>
       <p><button type="button" class="link" id="show-code">Kurulum kodunu göster</button>
         (başka bir bilgisayarı eklemek için)</p>
@@ -97,9 +102,16 @@
         <li>Kod SMS ile değil, telefonunuzdaki <b>Telegram uygulamasına</b> mesaj olarak gelir.
           Kodu sitedeki kutuya yazıp <i>Sign In</i>'e basın.</li>
         <li><i>API development tools</i> bağlantısına tıklayın.</li>
-        <li>Formu doldurun: <i>App title</i> ve <i>Short name</i> için istediğiniz bir ad
-          (ör. "arsivim", en az 5 harf), <i>Platform</i> olarak <b>Desktop</b>. Diğer
-          alanları boş bırakıp <i>Create application</i>'a basın.</li>
+        <li>Formu şöyle doldurun:
+          <ul>
+            <li><i>Uygulama adı</i> (App title): ör. <b>kisisel arsiv</b> (en az 5 harf)</li>
+            <li><i>Kısa ad</i> (Short name): ör. <b>kisiselarsiv</b> (5–32 karakter; yalnız
+              Latin harfi, rakam, boşluk; Türkçe harf kullanmayın)</li>
+            <li><i>URL</i>: <b>boş bırakın</b> (içinde "https://" yazıyorsa silin)</li>
+            <li><i>Platform</i>: <b>Desktop</b></li>
+            <li><i>Açıklama</i>: boş bırakabilirsiniz</li>
+          </ul>
+          Adlarda "Telegram" kelimesini kullanmayın. Sonra <i>Create application</i>'a basın.</li>
         <li>Açılan sayfadaki <b>App api_id</b> (sayı) ve <b>App api_hash</b> (uzun harf-rakam
           dizisi) değerlerini aşağıya kopyalayın.</li>
       </ol>
@@ -225,11 +237,11 @@
   <!-- 6 -->
   <section data-page="kurulum" data-name="Ayarlar" data-kod="S-0006" hidden>
     <h1>Son ayar</h1>
-    <p>Parolanız bu bilgisayarda Windows hesabınıza bağlı olarak saklanır; T: açılırken
+    <p id="remember-note" data-os-text="remember-note">Parolanız bu bilgisayarda Windows hesabınıza bağlı olarak saklanır; T: açılırken
       sorulmaz.</p>
     <label class="check" id="autostart-row">
       <input type="checkbox" id="autostart" checked>
-      <span>T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
+      <span data-os-text="autostart-label">T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
     </label>
     <div class="drive-row" id="setup-cache-row" hidden>
       <label for="setup-cache-disk">Geçici dosyalar</label>

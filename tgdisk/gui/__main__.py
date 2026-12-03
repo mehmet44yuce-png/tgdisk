@@ -71,14 +71,16 @@ def start_drive_or_wizard(paths: Paths) -> str:
     """Başlat menüsündeki TgDisk kısayolu: sürücü açıksa Gezgin'de açar, parola
     hatırlanmışsa sürücüyü başlatır, değilse sihirbazı açar. Dönüş: yapılan iş."""
     from ..autostart import has_remembered_key, is_running, start_background
-    from ..config import load_config
+    from ..config import load_config, mount_target
+    from .platform import make_platform
     try:
-        drive = load_config(paths).mount_drive
+        drive = mount_target(load_config(paths))
     except (OSError, ValueError):
         return "sihirbaz"
     if is_running(paths):
-        if os.path.isdir(drive + "\\"):
-            os.startfile(drive + "\\")
+        plat = make_platform()
+        if plat.drive_ready(drive):
+            plat.open_drive(drive)
         return "acik"
     if not has_remembered_key(paths):
         return "sihirbaz"
@@ -104,11 +106,11 @@ def main(argv: list[str] | None = None) -> None:
 
     import webview
 
-    from .platform import Platform
+    from .platform import make_platform
     from .wizard import Wizard
 
     app_dir = Path(sys.executable).parent if getattr(sys, "frozen", False) else None
-    wizard = Wizard(paths, Platform(app_dir), _telegram)
+    wizard = Wizard(paths, make_platform(app_dir), _telegram)
     index = Path(__file__).resolve().parent / "assets" / "index.html"
     window = webview.create_window(TITLE, url=str(index), js_api=wizard, width=600, height=700,
                                    resizable=False, hidden=bool(args.smoke))

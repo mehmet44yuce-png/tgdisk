@@ -26,6 +26,49 @@ const NEXT_LABEL = {
   kurulum: "Kurulumu bitir", bitti: "Kapat",
 };
 
+// Sisteme özgü metinler: Windows metinleri HTML'de; Linux'ta işaretli öğeler bunlarla değişir
+const OS_TEXT = {
+  linux: {
+    "glyph": "Tg",
+    "join-intro": "Asıl bilgisayarınızdaki TgDisk dosyaları bu bilgisayarda da ev " +
+      "klasörünüzdeki <b>TgDisk</b> klasöründe açılır. Bir bilgisayarda yaptığınız " +
+      "değişiklik diğerinde de görünür.",
+    "drive-label": "Klasör",
+    "drive-save": "Klasörü değiştir",
+    "autostart-label": "TgDisk klasörü oturum açılınca kendiliğinden bağlansın",
+    "autostart-foreign": "Oturum açılışı başka bir TgDisk kurulumunu başlatıyor; buradan " +
+      "değiştirilmez.",
+    "remember-note": "Parolanız bu bilgisayarın parola kasasında (Anahtarlık) saklanır; " +
+      "TgDisk klasörü bağlanırken sorulmaz.",
+  },
+};
+
+// Cümle içindeki sözcükler (kurulu panel, bitiş sayfası)
+const OS_WORDS = {
+  windows: { thing: (d) => `${d} sürücüsü`, open: (d) => `${d} sürücüsünü aç`,
+    fm: "Gezgin'de aç", ready: (d) => `${d} hazır. Dosyalarınızı Gezgin'de açabilirsiniz.`,
+    late: (d) => `${d} henüz görünmedi. Biraz sonra Gezgin'de Bu bilgisayar altında ` +
+      "görünür; görünmezse bilgisayarı yeniden başlatın." },
+  linux: { thing: () => "TgDisk klasörü", open: () => "TgDisk klasörünü aç",
+    fm: "Dosya yöneticisinde aç",
+    ready: (d) => `${d} hazır. Dosyalarınızı dosya yöneticisinde açabilirsiniz.`,
+    late: (d) => `${d} henüz bağlanmadı. Biraz bekleyin; olmazsa oturumu kapatıp açın.` },
+};
+let osName = "windows";
+const W = () => OS_WORDS[osName] || OS_WORDS.windows;
+
+function applyOs(os) {
+  osName = os === "linux" ? "linux" : "windows";
+  const t = OS_TEXT[osName];
+  if (!t) return;
+  document.querySelectorAll("[data-os-text]").forEach((el) => {
+    const v = t[el.dataset.osText];
+    if (v !== undefined) el.innerHTML = v;
+  });
+  $("drive-letter").hidden = true;
+  $("drive-folder").hidden = false;
+}
+
 function page() { return pages[current].dataset.page; }
 
 function show(name) {
@@ -93,7 +136,9 @@ async function init() {
   if (!r.ok) { setError(r.error); return; }
   info = r;
   $("band-version").textContent = r.version;
+  applyOs(r.os);
   $("winfsp-note").hidden = r.winfsp;
+  if (r.remember_ok === false) $("remember-note").hidden = true;
   $("autostart-row").hidden = !r.default_home;
   if (r.installed) renderInstalled(r);
 }
@@ -112,12 +157,13 @@ function renderInstalled(r) {
   $("installed-panel").hidden = false;
   // kapalı sürücü: ana düğme onu açar (küçük ikincil düğme gözden kaçıyordu)
   const canStart = !r.running && r.default_home && r.remembered && r.cache_ok !== false;
-  $("next").textContent = canStart ? `${drive} sürücüsünü aç` : "Kapat";
+  $("next").textContent = canStart ? W().open(drive) : "Kapat";
   $("next").dataset.close = canStart ? "" : "1";
   $("next").dataset.start = canStart ? "1" : "";
-  $("drive-status").textContent = r.running ? `${drive} sürücüsü açık.`
-    : `${drive} sürücüsü şu an kapalı.`;
+  $("drive-status").textContent = r.running ? `${W().thing(drive)} açık.`
+    : `${W().thing(drive)} şu an kapalı.`;
   $("start-now").hidden = true;
+  $("tray-note").hidden = r.tray_ok !== false;
   const miss = $("cache-missing");
   miss.hidden = r.cache_ok !== false;
   miss.textContent = r.cache_ok === false
@@ -130,7 +176,9 @@ function renderInstalled(r) {
   $("autostart-installed-row").hidden = !r.default_home || r.autostart === "foreign";
   $("autostart-installed").checked = r.autostart === "on";
   $("autostart-foreign").hidden = !r.default_home || r.autostart !== "foreign";
-  $("remember-box").hidden = r.remembered;
+  $("remember-box").hidden = r.remembered || r.remember_ok === false;
+  $("drive-folder").value = drive;
+  $("drive-folder").disabled = !r.default_home;
   const sel = $("drive-letter");
   sel.replaceChildren(...(r.free_letters || [drive]).map((l) => new Option(l, l, false, l === drive)));
   sel.disabled = !r.default_home;
@@ -172,7 +220,7 @@ async function startDrive() {
   $("next").textContent = "Kapat";
   $("next").dataset.close = "1";
   $("next").dataset.start = "";
-  $("drive-status").textContent = `${r.drive} sürücüsü açılıyor...`;
+  $("drive-status").textContent = `${W().thing(r.drive)} açılıyor...`;
   waitForDrive(r.drive, 0, $("drive-status"));
 }
 
@@ -199,7 +247,7 @@ $("start-now").addEventListener("click", async () => {
   if (!r) return;
   $("start-now").hidden = true;
   if (!r.started) { refreshInstalled(); return; }
-  $("drive-status").textContent = `${r.drive} sürücüsü açılıyor...`;
+  $("drive-status").textContent = `${W().thing(r.drive)} açılıyor...`;
   waitForDrive(r.drive, 0, $("drive-status"));
 });
 
@@ -220,7 +268,7 @@ $("remember-btn").addEventListener("click", async () => {
 });
 
 $("drive-letter-save").addEventListener("click", async () => {
-  const letter = $("drive-letter").value;
+  const letter = osName === "linux" ? $("drive-folder").value : $("drive-letter").value;
   const r = await call(() => api().set_drive_letter(letter));
   if (!r) return;
   if (!r.restart) { refreshInstalled(); return; }
@@ -486,7 +534,7 @@ function renderDone() {
   const extra = $("extra");
   if (r.started) {
     $("done-title").textContent = "Kurulum tamam";
-    $("done-status").textContent = `${r.drive} sürücüsü hazırlanıyor...`;
+    $("done-status").textContent = `${W().thing(r.drive)} hazırlanıyor...`;
     waitForDrive(r.drive, 0, $("done-status"));
   } else if (r.warning && r.warning.includes("WinFsp")) {
     $("done-status").textContent = "Dosyalarınız bu bilgisayara bağlandı. Sürücünün " +
@@ -502,16 +550,15 @@ function renderDone() {
 async function waitForDrive(drive, tries, status) {
   const r = await api().drive_ready();
   if (r.ok && r.ready) {
-    status.textContent = `${drive} hazır. Dosyalarınızı Gezgin'de açabilirsiniz.`;
+    status.textContent = W().ready(drive);
     const extra = $("extra");
-    extra.textContent = "Gezgin'de aç";
+    extra.textContent = W().fm;
     extra.hidden = false;
     extra.onclick = () => api().open_drive();
     return;
   }
   if (tries >= 45) {
-    status.textContent = `${drive} henüz görünmedi. Biraz sonra Gezgin'de ` +
-      "Bu bilgisayar altında görünür; görünmezse bilgisayarı yeniden başlatın.";
+    status.textContent = W().late(drive);
     return;
   }
   setTimeout(() => waitForDrive(drive, tries + 1, status), 2000);

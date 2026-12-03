@@ -1,5 +1,14 @@
 [
   {
+    "surum": "0.4.0",
+    "tarih": "2026-12-03",
+    "baslik": "Linux sürümü",
+    "maddeler": [
+      {"tur": "yeni", "metin": "TgDisk artık Ubuntu, Linux Mint ve Debian'da da çalışıyor: tek .deb dosyasıyla kurulur, dosyalar ev klasöründeki TgDisk klasöründe açılır. Windows ve Linux bilgisayarlar aynı dosyaları görür.", "yer": "Linux"},
+      {"tur": "yeni", "metin": "Linux'ta parola sistemin parola kasasında saklanır, TgDisk klasörü oturum açılınca kendiliğinden bağlanır, güncellemeler tepsi simgesinden kurulur.", "yer": "Linux"}
+    ]
+  },
+  {
     "surum": "0.3.2",
     "tarih": "2026-12-03",
     "baslik": "Kurulu bilgisayarda daha açık sihirbaz",

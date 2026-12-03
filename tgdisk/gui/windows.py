@@ -123,10 +123,10 @@ class WindowApi:
         return {"ok": True}
 
     def copy_text(self, text: str) -> dict:
-        from .platform import copy_to_clipboard
+        from .platform import make_platform
         if not isinstance(text, str) or not 0 < len(text) <= 64:
             return {"ok": False, "error": "Kopyalanacak kod geçersiz."}
-        return {"ok": bool(copy_to_clipboard(text))}
+        return {"ok": bool(make_platform().copy_text(text))}
 
     def progress(self) -> dict:
         return {"ok": True, **self._progress}
@@ -153,8 +153,10 @@ class WindowApi:
         except UpdateError as e:
             self._progress = {"text": "", "done": 0, "total": 0}
             return {"ok": False, "error": str(e)}
-        self._progress = {"text": "Kuruluyor: T: sürücüsü kapanıp yeni sürümle açılacak.",
-                          "done": 1, "total": 1}
+        text = ("Kuruluyor: sistem parolanız sorulacak; TgDisk klasörü kapanıp yeni sürümle "
+                "açılacak." if sys.platform.startswith("linux")
+                else "Kuruluyor: T: sürücüsü kapanıp yeni sürümle açılacak.")
+        self._progress = {"text": text, "done": 1, "total": 1}
         self._upd.run_installer(path)
         self._close()
         return {"ok": True}

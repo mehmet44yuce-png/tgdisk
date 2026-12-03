@@ -6,6 +6,8 @@ import json
 import httpx
 import pytest
 
+pytestmark = pytest.mark.windows       # exe varlıkları; Linux: test_updater_linux.py
+
 from tgdisk import updater
 
 EXE = b"MZ" + b"kurulum" * 1000

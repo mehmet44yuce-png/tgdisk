@@ -3,7 +3,7 @@
 Veri klasörü:
   - TGDISK_HOME ortam değişkeni verilmişse orası
   - Windows: %LOCALAPPDATA%\\TgDisk
-  - Diğer:   ~/.tgdisk
+  - Linux:   $XDG_DATA_HOME/tgdisk ya da ~/.local/share/tgdisk
 """
 
 from __future__ import annotations
@@ -25,7 +25,27 @@ def default_home() -> Path:
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / "TgDisk"
-    return Path.home() / ".tgdisk"
+    xdg = os.environ.get("XDG_DATA_HOME")
+    return (Path(xdg) if xdg else Path.home() / ".local" / "share") / "tgdisk"
+
+
+def default_mount_target() -> str:
+    """Windows'ta sürücü harfi, Linux'ta ev klasöründe TgDisk klasörü."""
+    if sys.platform == "win32":
+        return "T:"
+    return str(Path.home() / "TgDisk")
+
+
+def mount_target(cfg: "Config") -> str:
+    """Ayardaki bağlama yeri; Linux'ta Windows'tan kalma sürücü harfi varsayılana düşer."""
+    t = (cfg.mount_drive or "").strip()
+    if sys.platform == "win32":
+        return t or "T:"
+    if not t or (len(t) == 2 and t[1] == ":" and t[0].isalpha()):
+        return default_mount_target()
+    if t.startswith("~"):
+        return str(Path.home() / t[1:].lstrip("/\\"))
+    return t
 
 
 @dataclass

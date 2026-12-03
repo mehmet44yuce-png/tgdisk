@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.windows       # Linux: test_autostart_linux.py
+
 from tgdisk import autostart, cli, mount
 from tgdisk.config import Paths
 from tgdisk.mount import autostart_vbs, find_rclone, launch_command

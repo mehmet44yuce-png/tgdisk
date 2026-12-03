@@ -205,6 +205,7 @@ def _login_phone(w):
     assert w.twofa(IKI_ADIM) == {"ok": True, "status": "done", "name": "Ali"}
 
 
+@pytest.mark.windows       # DPAPI ile hatırlama + açılış kaydı varsayar
 def test_full_flow_with_phone(make):
     w = make()
     assert w.state()["installed"] is False
@@ -236,6 +237,7 @@ def _login_new(w):
     assert w.twofa(IKI_ADIM)["status"] == "done"
 
 
+@pytest.mark.windows
 def test_first_time_setup_creates_vault_channel_and_opens(make):
     from tgdisk.app import read_vault
     w = make(channels=())
@@ -420,6 +422,7 @@ def test_winfsp_missing_finish_warns(make):
     assert w.install_winfsp() == {"ok": True, "winfsp": True}
 
 
+@pytest.mark.windows
 def test_custom_home_does_not_touch_autostart_or_drive(make):
     w = make(default_home=False)
     assert w.state()["default_home"] is False
@@ -455,6 +458,7 @@ def _installed_home(w, api_id=7, channel=-1005):
     return master, rk
 
 
+@pytest.mark.windows
 def test_installed_state_reports_drive_autostart_and_remembered(make):
     w = make()
     _installed_home(w)
@@ -466,6 +470,7 @@ def test_installed_state_reports_drive_autostart_and_remembered(make):
     assert w.state()["remembered"] is True
 
 
+@pytest.mark.windows
 def test_installed_start_now(make):
     w = make()
     _installed_home(w)
@@ -487,6 +492,7 @@ def test_installed_start_now_refused_for_trial_folder(make):
     assert r["ok"] is False and "deneme" in r["error"] and w.plat.started == 0
 
 
+@pytest.mark.windows
 def test_installed_set_autostart(make):
     w = make()
     _installed_home(w)
@@ -586,6 +592,7 @@ def test_log_never_contains_secrets(make):
 
 # ------------------------------------------------------------------ sürücü harfi, kodlar, pencereler
 
+@pytest.mark.windows
 def test_installed_state_lists_free_letters_with_current(make):
     w = make()
     _installed_home(w)

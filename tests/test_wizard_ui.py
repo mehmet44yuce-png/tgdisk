@@ -91,6 +91,31 @@ def test_hidden_rows_really_hide():
     assert re.search(r'<label class="check" id="autostart-installed-row"', html)
 
 
+def test_linux_texts_cover_every_windows_only_element():
+    html = (ASSETS / "index.html").read_text(encoding="utf-8")
+    js = _js()
+    keys = set(re.findall(r'data-os-text="([\w-]+)"', html))
+    assert {"glyph", "join-intro", "drive-label", "drive-save", "autostart-label",
+            "autostart-foreign", "remember-note"} <= keys
+    linux = re.search(r"linux:\s*\{(.*?)\n  \},", re.search(
+        r"const OS_TEXT = \{(.*?)\n\};", js, re.S).group(1), re.S).group(1)
+    for k in keys:
+        assert re.search(rf'"{k}":', linux), k
+    # Linux metinlerinde Windows'a özgü sözcük kalmasın
+    assert not re.search(r"Windows|Gezgin|WinFsp|sürücü harfi", linux)
+    # JS içindeki "sürücüsü" / "Gezgin" cümleleri sisteme göre seçilir
+    assert "Gezgin'de" not in re.sub(r"const OS_WORDS = \{.*?\n\};", "", js, flags=re.S)
+    assert 'id="drive-folder"' in html
+
+
+def test_installed_view_tells_when_tray_icon_is_missing():
+    html = (ASSETS / "index.html").read_text(encoding="utf-8")
+    note = re.search(r'<p[^>]*id="tray-note"[^>]*>(.*?)</p>', html, re.S)
+    assert note and "menü" in note.group(1)
+    body = re.search(r"function renderInstalled\(r\) \{(.*?)\n\}", _js(), re.S).group(1)
+    assert '$("tray-note").hidden = r.tray_ok !== false' in body
+
+
 def test_installed_view_does_not_pretend_to_be_step_one():
     js = _js()
     body = re.search(r"function renderInstalled\(r\) \{(.*?)\n\}", js, re.S).group(1)

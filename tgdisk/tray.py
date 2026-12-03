@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import sys
 import threading
 import time
 from dataclasses import dataclass, field
@@ -121,7 +122,10 @@ class TrayController:
         self.paths, self.tray = paths, tray
         self.upd = upd or updater
         self._launch = launch
-        self._open_drive = open_drive or (lambda d: os.startfile(d + "\\"))  # noqa: S606
+        if open_drive is None:
+            from .gui.platform import make_platform
+            open_drive = make_platform().open_drive
+        self._open_drive = open_drive
         self.clock = clock
         self.state = TrayState(packaged=bool(self.upd.is_packaged()))
         self.quit = threading.Event()
@@ -273,6 +277,33 @@ class TrayController:
 # ---------------------------------------------------------------- gerçek simge (pystray)
 
 
+def _appindicator_present() -> bool:
+    """Linux: masaüstü AppIndicator kitaplığı (Ubuntu/Mint'te var; saf GNOME'da eklenti ister)."""
+    try:
+        import gi
+    except ImportError:
+        return False
+    for name in ("AyatanaAppIndicator3", "AppIndicator3"):
+        try:
+            gi.require_version(name, "0.1")
+            return True
+        except (ValueError, AttributeError):
+            continue
+    return False
+
+
+def available() -> bool:
+    if sys.platform.startswith("linux"):
+        return _appindicator_present()
+    return True
+
+
+def select_backend() -> None:
+    """Linux'ta pystray'in menülü arka ucu (AppIndicator); kullanıcı başka seçtiyse dokunma."""
+    if sys.platform.startswith("linux"):
+        os.environ.setdefault("PYSTRAY_BACKEND", "appindicator")
+
+
 COLORS = {"normal": None, "guncelleme": (46, 160, 67), "uyari": (230, 160, 20),
           "hata": (210, 50, 50)}
 
@@ -297,6 +328,7 @@ class Tray:
     """pystray sarmalayıcısı. on_action(ad) simge iş parçacığından çağrılır."""
 
     def __init__(self, paths: Paths, on_action):
+        select_backend()
         import pystray
         self._pystray = pystray
         self._on_action = on_action

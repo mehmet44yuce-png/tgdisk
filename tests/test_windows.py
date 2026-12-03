@@ -63,6 +63,7 @@ def test_no_external_urls_in_window_assets():
         assert not re.findall(r"https?://", text), name
 
 
+@pytest.mark.windows
 def test_window_command_packaged_and_dev(tmp_path):
     p = Paths(tmp_path)
     packed = windows.window_command("toplu", p, r"C:\Prog\TgDisk\tgdisk.exe", frozen=True)
