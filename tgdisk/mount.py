@@ -48,7 +48,8 @@ def find_rclone(explicit: str | None) -> str:
             return explicit
         raise MountError(f"rclone bulunamadı: {explicit}")
     if getattr(sys, "frozen", False):            # kurulum paketi: rclone.exe yanında gelir
-        bundled = Path(sys.executable).with_name("rclone.exe")
+        bundled = Path(sys.executable).with_name(
+            "rclone.exe" if sys.platform == "win32" else "rclone")
         if bundled.is_file():
             return str(bundled)
     found = shutil.which("rclone")
@@ -142,6 +143,8 @@ async def recover_stranded(cache_dir: Path, disk, say=print, limiter=None,
 def cache_dir_for(cfg, home: Path) -> Path:
     """Geçici dosya klasörü; seçilen disk takılı değilse anlaşılır bir hata (tepsi ilk
     satırı gösterir)."""
+    if sys.platform != "win32":
+        return _cache_dir_linux(cfg)
     if not cfg.mount_cache_dir:
         d = Path(home) / "cache"
         d.mkdir(parents=True, exist_ok=True)
@@ -151,6 +154,23 @@ def cache_dir_for(cfg, home: Path) -> Path:
     if not os.path.isdir(root):
         raise MountError(f"Geçici dosya diski {root.rstrip(chr(92))} yok; takın ya da "
                          "Ayarlar'dan başka disk seçin")
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise MountError(f"Geçici dosya klasörü açılamadı ({d}); Ayarlar'dan başka disk "
+                         "seçin") from e
+    return d
+
+
+def _cache_dir_linux(cfg) -> Path:
+    if not cfg.mount_cache_dir:
+        base = os.environ.get("XDG_CACHE_HOME")
+        d = (Path(base) if base else Path.home() / ".cache") / "tgdisk"
+    else:
+        d = Path(cfg.mount_cache_dir)
+        if not d.parent.is_dir():            # seçilen disk (/media/...) takılı değil
+            raise MountError(f"Geçici dosya diski {d.parent} yok; takın ya da Ayarlar'dan "
+                             "başka disk seçin")
     try:
         d.mkdir(parents=True, exist_ok=True)
     except OSError as e:
@@ -180,6 +200,11 @@ def queued_bytes(cache_dir: Path) -> tuple[int, int]:
 
 def rclone_args(rclone: str, drive: str, cache_dir: Path, cache_size: str,
                 rc_port: int, log_file: Path) -> list[str]:
+    if sys.platform == "win32":
+        # Gezgin çöp kutusu / gereksiz taramalar yok
+        vol = ["--network-mode", "--volname", r"\\TgDisk\TgDisk"]
+    else:
+        vol = ["--volname", "TgDisk"]
     return [
         # rclone ön bellek klasörünü bağlantı ayarlarından (port, jeton) türetir: her oturumda
         # yeni bir klasör açılır. Eski oturumlarda yüklenmemiş kalanları recover_stranded alır.
@@ -189,9 +214,8 @@ def rclone_args(rclone: str, drive: str, cache_dir: Path, cache_size: str,
         "--vfs-cache-max-age", "720h",
         "--vfs-write-back", "10s",
         "--cache-dir", str(cache_dir),
-        "--network-mode",                    # Gezgin çöp kutusu / gereksiz taramalar yok
-        "--volname", r"\\TgDisk\TgDisk",
-        "--transfers", "1",                  # Telegram'a tek tek yükle (hesap güvenliği)
+        *vol,
+        "--transfers", "1",                 # Telegram'a tek tek yükle (hesap güvenliği)
         "--checkers", "2",
         "--timeout", "6h",                   # PUT cevabı, Telegram yüklemesi bitince gelir
         "--contimeout", "30s",
@@ -342,12 +366,22 @@ class _Server(uvicorn.Server):
 async def run_mount(app: App, say=print, interactive: bool = True, on_status=None,
                     quit_event=None) -> None:
     cfg = app.cfg
-    if not winfsp_installed():
-        raise MountError("WinFsp kurulu değil. Kurmak için: winget install WinFsp.WinFsp")
-    rclone = find_rclone(cfg.rclone_path)
-    drive = cfg.mount_drive.rstrip("\\/")
-    if os.path.exists(drive + "\\"):
-        raise MountError(f"{drive} sürücüsü zaten kullanımda")
+    linux = sys.platform != "win32"
+    if linux:
+        from . import mount_linux
+        from .config import mount_target
+        if not mount_linux.fuse_installed():
+            raise MountError("FUSE bulunamadı. TgDisk'i yeniden kurun (fuse3 paketi gerekir)")
+        rclone = find_rclone(cfg.rclone_path)
+        drive = mount_target(cfg)
+        mount_linux.prepare_target(drive)
+    else:
+        if not winfsp_installed():
+            raise MountError("WinFsp kurulu değil. Kurmak için: winget install WinFsp.WinFsp")
+        rclone = find_rclone(cfg.rclone_path)
+        drive = cfg.mount_drive.rstrip("\\/")
+        if os.path.exists(drive + "\\"):
+            raise MountError(f"{drive} sürücüsü zaten kullanımda")
     cache_dir = cache_dir_for(cfg, app.paths.home)
     from .limit import Limiter
     limiter = Limiter(app.index, cfg, app.paths.home, cache_dir=cache_dir)
@@ -378,13 +412,16 @@ async def run_mount(app: App, say=print, interactive: bool = True, on_status=Non
         await asyncio.sleep(0.05)
 
     flags = 0
+    extra = {}
     if sys.platform == "win32":
         flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        extra["preexec_fn"] = mount_linux.die_with_parent   # TgDisk ölürse rclone da
     proc = subprocess.Popen(
         rclone_args(rclone, drive, cache_dir, cfg.mount_cache_size, rc_port, log_file),
         env=rclone_env(os.environ, port, token, rc_user, rc_pass, conf),
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        creationflags=flags)
+        creationflags=flags, **extra)
     atexit.register(_kill, proc)   # ikinci Ctrl+C ya da beklenmedik çıkışta sürücü kalmasın
     job = bind_to_parent(proc)     # pencere çarpıyla kapatılsa da rclone kalmasın
     if job is None and sys.platform == "win32":
@@ -408,7 +445,10 @@ async def run_mount(app: App, say=print, interactive: bool = True, on_status=Non
             # Diğer bilgisayarlarla eşitleme: aynı döngüde, sürücüyü durdurmadan
             sync_task = asyncio.create_task(
                 app.sync.run_forever(sync_stop, app.disk.flush_orphans))
-        if interactive:
+        if interactive and linux:
+            say(f"\n{drive} hazır. Dosya yöneticisinde açabilirsiniz.")
+            say("Kapatmak için Ctrl+C'ye basın.\n")
+        elif interactive:
             say(f"\n{drive} sürücüsü hazır. Dosya Gezgini'nde açabilirsiniz.")
             say("Kapatmak için bu pencerede Ctrl+C'ye basın (pencereyi kapatmayın).\n")
         else:
@@ -432,7 +472,11 @@ async def run_mount(app: App, say=print, interactive: bool = True, on_status=Non
             await asyncio.wait_for(server_task, 10)
         status_file(home).unlink(missing_ok=True)
         stop_file(home).unlink(missing_ok=True)
-        notify_drive_removed(drive)
+        if linux:
+            if mount_linux.ready(drive):          # rclone düzgün sökmediyse
+                mount_linux.unmount(drive, lazy=True)
+        else:
+            notify_drive_removed(drive)
         say("Kapandı.")
 
 
@@ -448,7 +492,15 @@ def wait_message(until: float) -> str:
 
 async def _wait_drive(proc: subprocess.Popen, drive: str, log_file: Path) -> None:
     t0 = time.monotonic()
-    while not os.path.exists(drive + "\\"):
+    if sys.platform == "win32":
+        def up() -> bool:
+            return os.path.exists(drive + "\\")
+    else:
+        from .mount_linux import ready
+
+        def up() -> bool:
+            return ready(drive)
+    while not up():
         if proc.poll() is not None:
             raise MountError("rclone başlamadı:\n" + _log_tail(log_file))
         if time.monotonic() - t0 > 60:
