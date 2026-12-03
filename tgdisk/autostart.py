@@ -168,7 +168,8 @@ def disable_autostart(paths: Paths, only_ours: bool = False) -> bool:
 
 
 def has_remembered_key(paths: Paths) -> bool:
-    return (paths.home / "master.dpapi").exists()
+    from .remember import has_remembered
+    return has_remembered(paths)
 
 
 def start_background(paths: Paths) -> bool:

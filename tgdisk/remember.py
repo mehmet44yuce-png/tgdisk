@@ -27,18 +27,51 @@ def _vault_fp(vault: dict) -> str:
     return hashlib.sha256(vault["master_by_recovery"].encode()).hexdigest()
 
 
+def _linux() -> bool:
+    return sys.platform.startswith("linux")
+
+
+def available() -> bool:
+    """Bu sistemde anahtar hatırlanabilir mi (Linux'ta parola kasası gerekir)."""
+    if _linux():
+        from . import remember_linux
+        return remember_linux.available()
+    return sys.platform == "win32"
+
+
+def has_remembered(paths: Paths) -> bool:
+    if _linux():
+        from . import remember_linux
+        return remember_linux.fetch(paths.home) is not None
+    return _file(paths).exists()
+
+
 def save_remembered(paths: Paths, master: bytes, vault: dict) -> None:
     data = json.dumps({"v": 1, "vault": _vault_fp(vault), "key": crypto.b64e(master)}).encode()
+    if _linux():
+        from . import remember_linux
+        remember_linux.store(paths.home, data)       # Unavailable (OSError) yukarı çıkar
+        return
     paths.home.mkdir(parents=True, exist_ok=True)
     _file(paths).write_bytes(protect(data))
 
 
 def load_remembered(paths: Paths, vault: dict) -> bytes | None:
-    f = _file(paths)
-    if sys.platform != "win32" or not f.exists():
+    if _linux():
+        from . import remember_linux
+        raw = remember_linux.fetch(paths.home)
+    else:
+        f = _file(paths)
+        if sys.platform != "win32" or not f.exists():
+            return None
+        try:
+            raw = unprotect(f.read_bytes())
+        except OSError:
+            return None
+    if raw is None:
         return None
     try:
-        info = json.loads(unprotect(f.read_bytes()))
+        info = json.loads(raw)
         if info.get("v") != 1 or info.get("vault") != _vault_fp(vault):
             return None
         return crypto.b64d(info["key"])
@@ -47,6 +80,9 @@ def load_remembered(paths: Paths, vault: dict) -> bytes | None:
 
 
 def forget(paths: Paths) -> bool:
+    if _linux():
+        from . import remember_linux
+        return remember_linux.delete(paths.home)
     f = _file(paths)
     existed = f.exists()
     f.unlink(missing_ok=True)
