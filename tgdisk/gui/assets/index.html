@@ -31,6 +31,15 @@
         açılır. Bir bilgisayarda yaptığınız değişiklik diğerinde de görünür.</p>
       <p>Gerekenler: asıl bilgisayarınız, Telegram yüklü telefonunuz ve TgDisk parolanız.</p>
     </div>
+    <fieldset class="modes" id="mode-box">
+      <legend>Hangisi sizin durumunuz?</legend>
+      <label class="check"><input type="radio" name="mode" id="mode-new" value="new">
+        <span><b>İlk kez kuruyorum.</b> Yeni bir TgDisk açılır; Telegram API bilgilerini
+          almayı adım adım gösteririz.</span></label>
+      <label class="check"><input type="radio" name="mode" id="mode-join" value="join" checked>
+        <span><b>Başka bilgisayarımda TgDisk var.</b> Aynı dosyalar bu bilgisayarda da
+          açılır.</span></label>
+    </fieldset>
     <div class="installed" id="installed-panel" data-kod="S-0008" hidden>
       <p id="drive-status"></p>
       <div class="drive-row">
@@ -76,6 +85,28 @@
 
   <!-- 2 -->
   <section data-page="kod" data-name="Kurulum kodu" data-kod="S-0002" hidden>
+    <div id="new-api" hidden>
+      <h1>Telegram API bilgilerinizi alın</h1>
+      <p>TgDisk Telegram'a kendi anahtarınızla bağlanır. Anahtarı bir kez, birkaç dakikada
+        alırsınız:</p>
+      <ol id="api-guide" class="steps">
+        <li><button type="button" class="link" id="open-telegram-site2">my.telegram.org</button>
+          sitesini açın.</li>
+        <li>Telefon numaranızı başında <b>+90</b> ile yazın (ör. +905321234567) ve
+          <i>Next</i>'e basın.</li>
+        <li>Kod SMS ile değil, telefonunuzdaki <b>Telegram uygulamasına</b> mesaj olarak gelir.
+          Kodu sitedeki kutuya yazıp <i>Sign In</i>'e basın.</li>
+        <li><i>API development tools</i> bağlantısına tıklayın.</li>
+        <li>Formu doldurun: <i>App title</i> ve <i>Short name</i> için istediğiniz bir ad
+          (ör. "arsivim", en az 5 harf), <i>Platform</i> olarak <b>Desktop</b>. Diğer
+          alanları boş bırakıp <i>Create application</i>'a basın.</li>
+        <li>Açılan sayfadaki <b>App api_id</b> (sayı) ve <b>App api_hash</b> (uzun harf-rakam
+          dizisi) değerlerini aşağıya kopyalayın.</li>
+      </ol>
+      <p class="muted">Bu bilgileri kimseyle paylaşmayın. TgDisk için ayrı bir Telegram hesabı
+        kullanmanız önerilir.</p>
+    </div>
+    <div id="join-code">
     <h1>Kurulum kodunu yapıştırın</h1>
     <p>Asıl bilgisayarda <b>TgDisk Kurulum Sihirbazı</b>'nı açıp <b>Kurulum kodunu göster</b>'e
       basın. Orada sihirbaz yoksa bir komut penceresinde şunu yazın:</p>
@@ -87,6 +118,7 @@
               placeholder="TGD1-..."></textarea>
     <p><button type="button" class="link" id="manual-toggle">Kurulum kodum yok, API
       bilgilerini elle gireceğim</button></p>
+    </div>
     <div id="manual" hidden>
       <p>API bilgileri <button type="button" class="link" id="open-telegram-site">my.telegram.org</button>
         sitesinde, <i>API development tools</i> bölümünde yazar.</p>
@@ -161,6 +193,32 @@
       gireceğim</button></p>
     <p class="busy" id="unlock-busy" hidden>Dosya listesi indiriliyor. Bu birkaç dakika
       sürebilir; pencereyi kapatmayın.</p>
+    <p class="error" role="alert"></p>
+  </section>
+
+  <!-- ilk kurulum 4 -->
+  <section data-page="yeniparola" data-name="Yeni parola" data-kod="S-0009" hidden>
+    <h1>TgDisk parolası belirleyin</h1>
+    <p>Dosyalarınız bu parolayla şifrelenir. Telegram parolanızdan farklı, en az 10 karakterli
+      bir parola seçin. Başka bir bilgisayar eklerken de bu parola sorulur.</p>
+    <label for="new-pw">Parola</label>
+    <input id="new-pw" type="password" autocomplete="new-password">
+    <label for="new-pw2">Parola (tekrar)</label>
+    <input id="new-pw2" type="password" autocomplete="new-password">
+    <p class="error" role="alert"></p>
+  </section>
+
+  <!-- ilk kurulum 5 -->
+  <section data-page="anahtar" data-name="Kurtarma anahtarı" data-kod="S-0010" hidden>
+    <h1>Kurtarma anahtarınızı saklayın</h1>
+    <p>Parolanızı unutursanız dosyalarınıza yalnızca bu anahtarla ulaşabilirsiniz. Kimse
+      (biz de) onu sizin için geri getiremez.</p>
+    <p class="command" id="rk-out"></p>
+    <p><button type="button" class="secondary" id="rk-copy">Kopyala</button></p>
+    <p class="muted">Kâğıda yazın ya da bu bilgisayarın dışında güvenli bir yerde saklayın.</p>
+    <label class="check"><input type="checkbox" id="rk-saved">
+      <span>Kurtarma anahtarını güvenli bir yere kaydettim</span></label>
+    <p class="busy" id="create-busy" hidden>Telegram'da özel kanal açılıyor…</p>
     <p class="error" role="alert"></p>
   </section>
 

@@ -425,6 +425,53 @@ class Wizard:
             pass
         return {"ok": True}
 
+    # ------------------------------------------------------------ ilk kurulum (yeni kasa)
+
+    @_step
+    def new_vault(self, password: str, password2: str) -> dict:
+        """İlk kez kuran kullanıcı: parolayı belirler, kurtarma anahtarı üretilir. Hiçbir şey
+        yazılmaz; kullanıcı anahtarı kaydettiğini onaylayınca `create_new` yazar."""
+        if self._tg is None or not self._logged_in:
+            raise WizardError("Önce Telegram'a giriş yapın.")
+        password, password2 = str(password), str(password2)
+        if len(password) < 10:
+            raise WizardError("Parola en az 10 karakter olmalı.")
+        if password != password2:
+            raise WizardError("İki parola aynı değil. Yeniden yazın.")
+        check_fresh(self._paths)
+        vault, master, recovery = crypto.create_vault(password)
+        self._new = (vault, master)
+        return {"ok": True, "recovery": recovery}
+
+    @_step
+    def create_new(self, saved: bool) -> dict:
+        """Kurtarma anahtarı kaydedildi: kasayı, ayarları ve oturumu yazar, özel kanalı açar.
+        Kasanın kanala konması ilk sürücü açılışında olur (App.open)."""
+        from ..app import save_session, write_vault
+        if not saved:
+            raise WizardError("Kurtarma anahtarını kaydettiğinizi onaylayın; parolayı unutursanız "
+                              "dosyalarınızı açmanın tek yolu bu.")
+        new = getattr(self, "_new", None)
+        if new is None or self._tg is None or not self._logged_in:
+            raise WizardError("Önce parolayı belirleyin.")
+        check_fresh(self._paths)
+        vault, master = new
+        title = self._cfg.channel_title or "Arşiv"
+        cid, ah = self._runner.run(self._tg.create_channel(title), timeout=EVENT_TIMEOUT)
+        self._cfg.channel_id, self._cfg.channel_access_hash = cid, ah
+        self._paths.ensure()
+        write_vault(self._paths, vault)
+        save_config(self._paths, self._cfg)
+        save_session(self._paths, master, self._tg.client.session.save())
+        self._master, self._new = master, None
+        tg, self._tg = self._tg, None
+        self._logged_in = False
+        try:
+            self._runner.run(tg.close(), timeout=15)
+        except Exception:  # noqa: BLE001 - kayıtlar yazıldı; kapanış hatası önemsiz
+            pass
+        return {"ok": True, "channel": title}
+
     @_step
     def finish(self, autostart: bool) -> dict:
         if self._master is None:

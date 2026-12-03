@@ -12,10 +12,18 @@ let qrTimer = null;
 let qrPolling = false;
 let selectedChannel = null;
 let done = null;
+// "join": başka bilgisayardaki TgDisk'e katıl; "new": ilk kurulum (yeni kasa + kanal)
+let mode = "join";
+
+const FLOWS = {
+  join: ["baslangic", "kod", "giris", "kanal", "parola", "kurulum", "bitti"],
+  new: ["baslangic", "kod", "giris", "yeniparola", "anahtar", "kurulum", "bitti"],
+};
 
 const NEXT_LABEL = {
   baslangic: "Başla", kod: "Devam", giris: "Devam", kanal: "Devam",
-  parola: "Kasayı aç", kurulum: "Kurulumu bitir", bitti: "Kapat",
+  parola: "Kasayı aç", yeniparola: "Devam", anahtar: "Kanalı aç ve devam et",
+  kurulum: "Kurulumu bitir", bitti: "Kapat",
 };
 
 function page() { return pages[current].dataset.page; }
@@ -24,10 +32,12 @@ function show(name) {
   stopQr();
   current = pages.findIndex((p) => p.dataset.page === name);
   pages.forEach((p, i) => { p.hidden = i !== current; });
+  const flow = FLOWS[mode];
+  const step = flow.indexOf(name);
   document.querySelectorAll(".progress li").forEach((li, i) => {
-    li.className = i < current ? "done" : i === current ? "now" : "";
+    li.className = i < step ? "done" : i === step ? "now" : "";
   });
-  $("band-step").textContent = `Adım ${current + 1} / ${pages.length}: ${pages[current].dataset.name}`;
+  $("band-step").textContent = `Adım ${step + 1} / ${flow.length}: ${pages[current].dataset.name}`;
   $("next").textContent = NEXT_LABEL[name];
   $("next").hidden = name === "giris";
   $("back").hidden = !["kod", "giris", "kanal", "parola"].includes(name);
@@ -94,6 +104,7 @@ function renderInstalled(r) {
   const drive = r.drive || "T:";
   $("start-title").textContent = "TgDisk bu bilgisayarda kurulu";
   $("join-intro").hidden = true;
+  $("mode-box").hidden = true;
   $("winfsp-note").hidden = true;
   $("installed-panel").hidden = false;
   // kapalı sürücü: ana düğme onu açar (küçük ikincil düğme gözden kaçıyordu)
@@ -241,10 +252,19 @@ $("manual-toggle").addEventListener("click", () => {
   $("manual").hidden = !$("manual").hidden;
 });
 $("open-telegram-site").addEventListener("click", () => api().open_url("https://my.telegram.org"));
+$("open-telegram-site2").addEventListener("click", () => $("open-telegram-site").click());
+
+function enterCodePage() {
+  mode = $("mode-new").checked ? "new" : "join";
+  $("new-api").hidden = mode !== "new";
+  $("join-code").hidden = mode === "new";
+  $("manual").hidden = mode !== "new";
+  show("kod");
+}
 
 async function submitCode() {
-  const code = $("code").value.trim();
-  if (code || $("manual").hidden) {
+  const code = mode === "new" ? "" : $("code").value.trim();
+  if (mode !== "new" && (code || $("manual").hidden)) {
     if (!code) { setError("Kurulum kodunu yapıştırın."); return; }
     if (!(await call(() => api().set_code(code)))) return;
   } else if (!(await call(() => api().set_api($("api-id").value, $("api-hash").value)))) {
@@ -312,7 +332,8 @@ function loginStep(r) {
     $("twofa-step").hidden = false;
     $("twofa").focus();
   } else if (r.status === "done") {
-    enterChannels();
+    if (mode === "new") show("yeniparola");
+    else enterChannels();
   }
 }
 
@@ -400,6 +421,49 @@ async function submitUnlock() {
   }
 }
 
+// ------------------------------------------------------------ ilk kurulum
+
+async function fillSetupDisks() {
+  const s = await api().state();
+  if (s.ok) {
+    fillDisks($("setup-cache-disk"), s);
+    $("setup-cache-row").hidden = !s.default_home;
+  }
+}
+
+async function submitNewPassword() {
+  const r = await call(() => api().new_vault($("new-pw").value, $("new-pw2").value));
+  if (!r) return;
+  $("new-pw").value = "";
+  $("new-pw2").value = "";
+  $("rk-out").textContent = r.recovery;
+  $("rk-saved").checked = false;
+  show("anahtar");
+}
+
+$("rk-copy").addEventListener("click", async () => {
+  const r = await api().copy_text($("rk-out").textContent);
+  $("rk-copy").textContent = r && r.ok ? "Kopyalandı" : "Kopyala";
+  setTimeout(() => { $("rk-copy").textContent = "Kopyala"; }, 1500);
+});
+
+async function submitCreate() {
+  if (!$("rk-saved").checked) {
+    setError("Devam etmeden önce kurtarma anahtarını kaydettiğinizi onaylayın.");
+    return;
+  }
+  $("create-busy").hidden = false;
+  try {
+    if (await call(() => api().create_new(true))) {
+      $("rk-out").textContent = "";
+      await fillSetupDisks();
+      show("kurulum");
+    }
+  } finally {
+    $("create-busy").hidden = true;
+  }
+}
+
 // ------------------------------------------------------------ bitiş
 
 async function submitFinish() {
@@ -473,10 +537,12 @@ $("next").addEventListener("click", () => {
   if ($("next").dataset.start) { startDrive(); return; }
   if ($("next").dataset.close || page() === "bitti") { api().close_window(); return; }
   ({
-    baslangic: () => show("kod"),
+    baslangic: enterCodePage,
     kod: submitCode,
     kanal: submitChannel,
     parola: submitUnlock,
+    yeniparola: submitNewPassword,
+    anahtar: submitCreate,
     kurulum: submitFinish,
   })[page()]();
 });

@@ -198,6 +198,11 @@ input:focus, textarea:focus { outline: 2px solid var(--brass); outline-offset: 1
 }
 
 .check input { width: auto; margin-top: 4px; }
+.modes { border: 0; padding: 0; margin: 16px 0; }
+.modes legend { font-weight: 600; margin-bottom: 6px; }
+.steps { padding-left: 22px; }
+.steps li { margin-bottom: 6px; }
+#rk-out { user-select: all; letter-spacing: .04em; }
 
 /* ------------------------------------------------ giriş */
 
