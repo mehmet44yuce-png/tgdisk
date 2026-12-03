@@ -1,5 +1,5 @@
 ﻿; TgDisk kurulum programı (Inno Setup 6). packaging/build.py derler; elle:
-;   ISCC.exe /DAppVersion=0.2.0 /DWinFspUrl=... /DWinFspSha256=... /DWebView2Url=... tgdisk.iss
+;   ISCC.exe /DAppVersion=0.3.0/DWinFspUrl=... /DWinFspSha256=... /DWebView2Url=... tgdisk.iss
 ; Kullanıcı başına kurulum (yönetici izni gerekmez). WinFsp yalnız gerekirse indirilip
 ; kurulur (özeti doğrulanır, Windows izin ister). Veri klasörüne (%LOCALAPPDATA%\TgDisk)
 ; kurulum da kaldırma da dokunmaz.
@@ -44,6 +44,8 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
+; güncellemede açık TgDisk pencereleri (sürüm notu vb.) dosya kilidi bırakmasın
+CloseApplications=yes
 
 [Languages]
 Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
@@ -56,6 +58,8 @@ Type: filesandordirs; Name: "{app}\_internal"
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
+; "TgDisk": sürücü açıksa Gezgin'de açar, kapalıysa başlatır, parola hatırlanmamışsa sihirbaz
+Name: "{autoprograms}\TgDisk"; Filename: "{app}\TgDisk-Sihirbaz.exe"; Parameters: "--baslat"
 Name: "{autoprograms}\TgDisk Kurulum Sihirbazı"; Filename: "{app}\TgDisk-Sihirbaz.exe"
 
 [Run]
@@ -125,13 +129,14 @@ var
 begin
   Result := '';
   DriveWasRunning := False;
-  { güncelleme: açık T: sürücüsü önce kapatılır (bekleyen yüklemeler biter), sonra yeniden açılır }
+  { güncelleme: açık T: sürücüsü önce kapatılır (o an yüklenen dosya biter; kuyruktakiler
+    bilgisayarda kalır ve yeniden açılışta gönderilir), sonra yeniden açılır }
   if FileExists(ExpandConstant('{app}\tgdisk.exe')) then
   begin
     if Exec(ExpandConstant('{app}\tgdisk.exe'), 'status --quiet', '', SW_HIDE, ewWaitUntilTerminated, Rc) and (Rc = 0) then
     begin
-      { kullanıcı kurulumun neden beklediğini bilsin: bekleyen yüklemeler bitince devam eder }
-      SuppressibleMsgBox('T: sürücüsü kapatılacak; bekleyen yüklemeler bitince kurulum devam ' +
+      { kullanıcı kurulumun neden beklediğini bilsin }
+      SuppressibleMsgBox('T: sürücüsü kapatılacak; o an yüklenen dosya bitince kurulum devam ' +
         'edecek. Bu birkaç dakika sürebilir.', mbInformation, MB_OK, IDOK);
       { yalnız bu kurulumun sürücüsü kapatılır; başka kurulumunki (çıkış 4) açık kalır }
       DriveWasRunning := Exec(ExpandConstant('{app}\tgdisk.exe'), 'stop --only-ours', '', SW_HIDE,
@@ -201,10 +206,10 @@ var
   Rc: Integer;
 begin
   Result := True;
-  { kaldırma, açık sürücünün bekleyen yüklemelerini bitirmesini bekler: önceden söylenir }
+  { kaldırma, açık sürücünün o an yüklediği dosyayı bitirmesini bekler: önceden söylenir }
   if Exec(ExpandConstant('{app}\tgdisk.exe'), 'status --quiet', '', SW_HIDE, ewWaitUntilTerminated, Rc) and (Rc = 0) then
-    SuppressibleMsgBox('T: sürücüsü kapatılacak; bekleyen yüklemeler bitince kaldırma devam ' +
-      'edecek. Bu birkaç dakika sürebilir.', mbInformation, MB_OK, IDOK);
+    SuppressibleMsgBox('T: sürücüsü kapatılacak; o an yüklenen dosya bitince kaldırma devam ' +
+      'edecek. Gönderilmemiş dosyalar bu bilgisayarda kalır.', mbInformation, MB_OK, IDOK);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

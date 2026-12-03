@@ -101,6 +101,26 @@ def smoke(app: Path, version: str) -> None:
     if not got or not str(got.get("band", "")).startswith("Adım 1") or got.get("api") != "function":
         raise SystemExit(f"Sihirbaz öz sınaması geçmedi: {got}")
     print(f"Öz sınama tamam: {got}")
+    with tempfile.TemporaryDirectory() as tmp:                  # tepsi pencereleri
+        result = Path(tmp, "pencere.json")
+        subprocess.run([str(app / "TgDisk-Sihirbaz.exe"), "--home", str(Path(tmp, "home")),
+                        "--pencere", "guncellemeler", "--smoke", str(result)], timeout=120,
+                       creationflags=NO_WINDOW)
+        got = json.loads(result.read_text(encoding="utf-8")) if result.exists() else None
+    if not got or got.get("kod") != "P-0001":
+        raise SystemExit(f"Güncellemeler penceresi öz sınaması geçmedi: {got}")
+    print(f"Pencere öz sınaması tamam: {got}")
+
+
+def release_assets(installer: Path) -> list[Path]:
+    """GitHub sürümüne yüklenecek üç dosya: kurulum, özeti (.sha256) ve sürüm notları.
+    Güncelleme denetimi bu adları arar (tgdisk/updater.py)."""
+    installer = Path(installer)
+    sha = installer.with_name(installer.name + ".sha256")
+    sha.write_text(f"{_sha256(installer)}  {installer.name}\n", encoding="utf-8")
+    notes = installer.with_name("guncellemeler.json")
+    shutil.copy2(ROOT / "tgdisk" / "gui" / "assets" / "guncellemeler.json", notes)
+    return [installer, sha, notes]
 
 
 def find_iscc() -> Path:
@@ -134,7 +154,9 @@ def main(argv: list[str] | None = None) -> None:
     print(f"Paket: {app}")
     smoke(app, __version__)
     if not args.no_installer:
-        print(f"Kurulum dosyası: {build_installer(__version__)}")
+        for p in release_assets(build_installer(__version__)):
+            print(f"Sürüm dosyası: {p}")
+        print("Yayınlamak için: python packaging/publish.py --dry-run, sonra --dry-run olmadan")
 
 
 if __name__ == "__main__":

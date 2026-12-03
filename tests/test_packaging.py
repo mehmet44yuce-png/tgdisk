@@ -103,10 +103,10 @@ def test_iss_verifies_winfsp_download():
 def test_iss_tells_user_before_waiting_for_drive_to_stop():
     code = _section(_iss(), "Code")
     prep = re.search(r"function PrepareToInstall.*?^end;", code, re.M | re.S).group(0)
-    assert "bekleyen yüklemeler bitince" in prep
-    assert prep.index("bekleyen yüklemeler bitince") < prep.index("'stop --only-ours'")
+    assert "yüklenen dosya bitince" in prep
+    assert prep.index("yüklenen dosya bitince") < prep.index("'stop --only-ours'")
     un = re.search(r"function InitializeUninstall.*?^end;", code, re.M | re.S).group(0)
-    assert "'status --quiet'" in un and "bekleyen yüklemeler bitince" in un
+    assert "'status --quiet'" in un and "yüklenen dosya bitince" in un
 
 
 def test_iss_refreshes_own_autostart_after_update():
@@ -128,3 +128,79 @@ def test_version_matches_pyproject():
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert f'version = "{tgdisk.__version__}"' in pyproject
     assert tgdisk.__version__ == "0.3.0"
+
+
+def test_spec_bundles_tray_libraries():
+    spec = (PKG / "tgdisk.spec").read_text(encoding="utf-8")
+    assert 'collect_submodules("pystray")' in spec        # arka uç içe aktarımı dinamik
+    assert '"PIL"' in spec
+
+
+def test_iss_start_menu_shortcut_starts_drive():
+    icons = _section(_iss(), "Icons")
+    line = next(l for l in icons.splitlines() if l.startswith('Name: "{autoprograms}\\TgDisk";'))
+    assert 'Filename: "{app}\\TgDisk-Sihirbaz.exe"' in line and 'Parameters: "--baslat"' in line
+
+
+def test_iss_closes_open_windows_during_update():
+    assert re.search(r"^CloseApplications=yes\s*$", _iss(), re.M)
+
+
+def test_release_assets_written(tmp_path):
+    build = _load("build")
+    exe = tmp_path / "TgDisk-Kurulum-0.3.0.exe"
+    exe.write_bytes(b"kurulum")
+    got = build.release_assets(exe)
+    names = sorted(p.name for p in got)
+    assert names == ["TgDisk-Kurulum-0.3.0.exe", "TgDisk-Kurulum-0.3.0.exe.sha256",
+                     "guncellemeler.json"]
+    sha = (tmp_path / "TgDisk-Kurulum-0.3.0.exe.sha256").read_text(encoding="utf-8")
+    assert sha.split()[0] == hashlib.sha256(b"kurulum").hexdigest()
+    assert sha.split()[1] == "TgDisk-Kurulum-0.3.0.exe"
+    assert (tmp_path / "guncellemeler.json").read_bytes() == (
+        ROOT / "tgdisk" / "gui" / "assets" / "guncellemeler.json").read_bytes()
+
+
+def _assets(tmp_path, version="0.3.0"):
+    build = _load("build")
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    exe = tmp_path / f"TgDisk-Kurulum-{version}.exe"
+    exe.write_bytes(b"kurulum")
+    build.release_assets(exe)
+    return tmp_path
+
+
+def test_publish_dry_run_prints_gh_command(tmp_path, capsys):
+    publish = _load("publish")
+    publish.main(["--dist", str(_assets(tmp_path)), "--dry-run"])
+    out = capsys.readouterr().out
+    assert "gh release create v0.3.0" in out
+    for name in ("TgDisk-Kurulum-0.3.0.exe", "TgDisk-Kurulum-0.3.0.exe.sha256",
+                 "guncellemeler.json"):
+        assert name in out
+    assert "--notes-file" in out
+
+
+def test_publish_refuses_missing_or_mismatched_assets(tmp_path):
+    publish = _load("publish")
+    with pytest.raises(SystemExit, match="bulunamadı"):
+        publish.main(["--dist", str(tmp_path), "--dry-run"])
+    d = _assets(tmp_path / "eski", version="0.2.9")
+    with pytest.raises(SystemExit, match="0.3.0"):
+        publish.main(["--dist", str(d), "--dry-run"])
+
+
+def test_publish_refuses_tampered_installer(tmp_path):
+    publish = _load("publish")
+    d = _assets(tmp_path)
+    (d / "TgDisk-Kurulum-0.3.0.exe").write_bytes(b"degisti")
+    with pytest.raises(SystemExit, match="SHA-256"):
+        publish.main(["--dist", str(d), "--dry-run"])
+
+
+def test_publish_notes_come_from_changelog():
+    publish = _load("publish")
+    notes = publish.release_notes("0.3.0")
+    assert notes.startswith("## ") and "- " in notes
+    with pytest.raises(SystemExit, match="kayıt"):
+        publish.release_notes("9.9.9")
