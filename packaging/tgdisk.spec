@@ -9,8 +9,10 @@ HERE = Path(SPECPATH)
 ROOT = HERE.parent
 ICON = str(ROOT / "tgdisk" / "gui" / "assets" / "tgdisk.ico")
 
+# pystray arka ucunu (Windows: pystray._win32) çalışırken seçer: elle eklenmeli
 hidden = (collect_submodules("uvicorn") + collect_submodules("tgdisk")
-          + ["cryptg", "argon2", "_cffi_backend"])
+          + collect_submodules("pystray")
+          + ["cryptg", "argon2", "_cffi_backend", "PIL", "PIL.Image", "PIL.ImageDraw"])
 datas = [(str(ROOT / "tgdisk" / "gui" / "assets"), "tgdisk/gui/assets")]
 excludes = ["tkinter", "pytest", "_pytest"]
 

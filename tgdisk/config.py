@@ -45,6 +45,9 @@ class Config:
     mount_cache_size: str = "20G"          # rclone --vfs-cache-max-size
     mount_quota_gb: int = 1024             # Gezgin'de görünen toplam boyut
     rclone_path: str | None = None         # boşsa PATH ve winget klasörü aranır
+    # Toplu yükleme uyarısı ve güvenli hız (son 24 saat; Telegram hesabını korumak için)
+    gunluk_sinir_gb: int = 20
+    gunluk_sinir_dosya: int = 2000
     extra: dict = field(default_factory=dict)
 
     @property

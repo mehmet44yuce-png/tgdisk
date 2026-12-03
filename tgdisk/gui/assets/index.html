@@ -16,19 +16,28 @@
     </ol>
     <p class="band-step" id="band-step"></p>
   </div>
+  <div class="band-side">
+    <button type="button" class="kod" id="page-kod" title="Sayfa kodu: tıklayınca kopyalanır"></button>
+    <button type="button" class="band-link" id="open-updates">TgDisk <span id="band-version"></span> · Güncellemeler</button>
+  </div>
 </header>
 
 <main>
   <!-- 1 -->
-  <section data-page="baslangic" data-name="Başlangıç">
+  <section data-page="baslangic" data-name="Başlangıç" data-kod="S-0001">
     <h1 id="start-title">Aynı dosyalar, bu bilgisayarda da</h1>
     <div id="join-intro">
       <p>Asıl bilgisayarınızdaki TgDisk dosyaları bu bilgisayarda da <b>T:</b> sürücüsü olarak
         açılır. Bir bilgisayarda yaptığınız değişiklik diğerinde de görünür.</p>
       <p>Gerekenler: asıl bilgisayarınız, Telegram yüklü telefonunuz ve TgDisk parolanız.</p>
     </div>
-    <div class="installed" id="installed-panel" hidden>
+    <div class="installed" id="installed-panel" data-kod="S-0008" hidden>
       <p id="drive-status"></p>
+      <div class="drive-row">
+        <label for="drive-letter">Sürücü harfi</label>
+        <select id="drive-letter"></select>
+        <button type="button" class="secondary" id="drive-letter-save">Harfi değiştir</button>
+      </div>
       <div id="remember-box" hidden>
         <p>Sürücü açılırken parola sorulmasın diye TgDisk parolanızı bir kez girin.</p>
         <label for="remember-pw">TgDisk parolası</label>
@@ -60,7 +69,7 @@
   </section>
 
   <!-- 2 -->
-  <section data-page="kod" data-name="Kurulum kodu" hidden>
+  <section data-page="kod" data-name="Kurulum kodu" data-kod="S-0002" hidden>
     <h1>Kurulum kodunu yapıştırın</h1>
     <p>Asıl bilgisayarda <b>TgDisk Kurulum Sihirbazı</b>'nı açıp <b>Kurulum kodunu göster</b>'e
       basın. Orada sihirbaz yoksa bir komut penceresinde şunu yazın:</p>
@@ -84,7 +93,7 @@
   </section>
 
   <!-- 3 -->
-  <section data-page="giris" data-name="Telegram girişi" hidden>
+  <section data-page="giris" data-name="Telegram girişi" data-kod="S-0003" hidden>
     <h1>Telegram'a giriş</h1>
     <p>Asıl bilgisayarda kullandığınız Telegram hesabıyla giriş yapın.</p>
     <div class="tabs" role="tablist">
@@ -123,7 +132,7 @@
   </section>
 
   <!-- 4 -->
-  <section data-page="kanal" data-name="Kanal" hidden>
+  <section data-page="kanal" data-name="Kanal" data-kod="S-0004" hidden>
     <h1>TgDisk kanalını seçin</h1>
     <p>Dosyalarınızın durduğu kanal. Kurulum kodundaki kanal önceden seçilidir.</p>
     <div class="channels" id="channels" role="radiogroup"></div>
@@ -131,7 +140,7 @@
   </section>
 
   <!-- 5 -->
-  <section data-page="parola" data-name="Parola" hidden>
+  <section data-page="parola" data-name="Parola" data-kod="S-0005" hidden>
     <h1>TgDisk parolanız</h1>
     <p>Asıl bilgisayarda TgDisk'i kurarken belirlediğiniz parola.</p>
     <div id="pw-box">
@@ -150,7 +159,7 @@
   </section>
 
   <!-- 6 -->
-  <section data-page="kurulum" data-name="Ayarlar" hidden>
+  <section data-page="kurulum" data-name="Ayarlar" data-kod="S-0006" hidden>
     <h1>Son ayar</h1>
     <p>Parolanız bu bilgisayarda Windows hesabınıza bağlı olarak saklanır; T: açılırken
       sorulmaz.</p>
@@ -162,7 +171,7 @@
   </section>
 
   <!-- 7 -->
-  <section data-page="bitti" data-name="Bitti" hidden>
+  <section data-page="bitti" data-name="Bitti" data-kod="S-0007" hidden>
     <h1 id="done-title">Kurulum tamam</h1>
     <p id="done-status"></p>
     <p class="warn" id="done-warning" hidden></p>

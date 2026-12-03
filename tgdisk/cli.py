@@ -7,7 +7,7 @@
     tgdisk info                 kullanım özeti
     tgdisk mount                T: sürücüsü olarak bağla (Ctrl+C ile kapanır)
     tgdisk remember / forget    bu bilgisayarda parolayı hatırla / unut
-    tgdisk status / start / stop  sürücü durumu / arka planda başlat / yüklemeler bitince kapat
+    tgdisk status / start / stop  sürücü durumu / arka planda başlat / kapat
     tgdisk autostart on|off     Windows açılışında sürücüyü gizli başlat
     tgdisk ls [yol] [-l]        listele
     tgdisk mkdir [-p] yol       klasör oluştur
@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import getpass
 import os
 import sys
@@ -383,33 +384,126 @@ async def cmd_mount(args, paths: Paths) -> None:
     if args.drive or args.cache_dir:
         save_config(paths, cfg)
 
-    async def run(app: App):
-        await run_mount(app, interactive=not args.background)
+    async def run(app: App, on_status=None, quit_event=None):
+        await run_mount(app, interactive=not args.background, on_status=on_status,
+                        quit_event=quit_event)
 
     if not args.background:
+        from .mount import stop_file
+        stop_file(paths.home).unlink(missing_ok=True)     # önceki oturumdan kalmış istek
         await with_app(paths, run)
         return
     await _mount_background(paths, run)
 
 
+# Sihirbaz parolayı hatırlatıp sürücüyü başlatınca yeni kopya çıkar (tek simge); bekleyen
+# kopya anahtarı birkaç saniye içinde görüp sürücüyü açar.
+KEY_RETRY_SECONDS = 5
+STOP_WAIT_SECONDS = 600     # `stop`: simge süreci bu kadar içinde kapanmazsa vazgeç (istek kalır)
+
+
+def make_tray(paths: Paths, on_action):
+    from .tray import Tray
+    return Tray(paths, on_action)
+
+
 async def _mount_background(paths: Paths, run) -> None:
-    """Penceresiz çalışma (Windows açılışı): çıktı mount.log'a, hata olursa yeniden dener."""
-    from .app import AlreadyRunning
+    """Penceresiz çalışma (Windows açılışı): çıktı mount.log'a, hata olursa yeniden dener.
+    Saatin yanında TgDisk simgesi gelir; sürücü açılamasa da simge nedeni gösterir."""
+    from .app import AlreadyRunning, InstanceLock
+    from .tray import TrayController
+    tray_lock = InstanceLock(tray_lock_path(paths))
+    try:
+        tray_lock.acquire()          # tek simge: ikinci kopya günlüğe dokunmadan hemen çıkar
+    except AlreadyRunning:
+        return
+    from .mount import stop_file
+    stop_file(paths.home).unlink(missing_ok=True)   # önceki oturumdan kalmış istek: yok say
     log_path = paths.home / "mount.log"
     if log_path.exists() and log_path.stat().st_size > 1024 * 1024:
         log_path.replace(log_path.with_suffix(".log.old"))
     log = open(log_path, "a", encoding="utf-8", buffering=1)
+    old_out, old_err = sys.stdout, sys.stderr
     sys.stdout = sys.stderr = log
 
     def stamp(msg: str) -> None:
         print(f"{datetime.now():%Y-%m-%d %H:%M:%S}  {msg}")
 
     stamp("başlatılıyor")
-    vault = read_vault(paths)
-    master = load_remembered(paths, vault)
-    if master is None:
-        stamp("Hatırlanan parola yok; pencereli 'tgdisk remember' gerekli. Çıkılıyor.")
-        return
+    ctl = TrayController(paths, None)
+    tray = None
+    try:
+        tray = make_tray(paths, ctl.action)
+        ctl.tray = tray
+        if hasattr(tray, "start"):
+            tray.start()
+    except Exception as e:  # noqa: BLE001 - simge olmadan da sürücü çalışsın
+        stamp(f"tepsi simgesi açılamadı ({e!r})")
+    ctl.startup()
+    updates = asyncio.create_task(ctl.update_loop())
+    try:
+        await _background_loop(paths, run, ctl, stamp)
+    finally:
+        ctl.quit.set()
+        updates.cancel()
+        with contextlib.suppress(BaseException):
+            await updates
+        if tray is not None and hasattr(tray, "stop"):
+            tray.stop()
+        tray_lock.release()
+        sys.stdout, sys.stderr = old_out, old_err
+        log.close()
+
+
+def tray_lock_path(paths: Paths) -> Path:
+    return paths.home / "tepsi.lock"
+
+
+def _tray_running(paths: Paths) -> bool:
+    """Arka plan süreci (simge) açık mı: sürücü açılamamış olsa da."""
+    from .app import AlreadyRunning, InstanceLock
+    lock = InstanceLock(tray_lock_path(paths))
+    try:
+        lock.acquire()
+    except AlreadyRunning:
+        return True
+    lock.release()
+    return False
+
+
+async def _stop_or_sleep(paths: Paths, ctl, seconds: float) -> bool:
+    """seconds kadar bekler; bu sırada durdurma istenirse (tepsi ya da `tgdisk stop`) True."""
+    from .mount import stop_file
+    end = time.monotonic() + seconds
+    while True:
+        if ctl.quit.is_set() or stop_file(paths.home).exists():
+            stop_file(paths.home).unlink(missing_ok=True)
+            return True
+        left = end - time.monotonic()
+        if left <= 0:
+            return False
+        await asyncio.sleep(min(1.0, left))
+
+
+async def _background_loop(paths: Paths, run, ctl, stamp) -> None:
+    from .app import AlreadyRunning
+    told = None
+    while True:
+        try:
+            master = load_remembered(paths, read_vault(paths))
+            why = None if master is not None else (
+                "Hatırlanan parola yok; Ayarlar'dan parolayı girip sürücüyü başlatın")
+        except Exception as e:  # noqa: BLE001 - kasa yok / okunamıyor
+            master, why = None, f"TgDisk kurulmamış ya da kasa okunamadı ({e})"
+        if master is not None:
+            break
+        if why != told:
+            stamp(why)
+            told = why
+        ctl.set_error(why)
+        if await _stop_or_sleep(paths, ctl, KEY_RETRY_SECONDS):
+            stamp("durduruldu")
+            return
     while True:
         try:
             app = await App.open(paths, master=master)
@@ -418,17 +512,21 @@ async def _mount_background(paths: Paths, run) -> None:
             return
         except Exception as e:  # noqa: BLE001 - ağ henüz hazır olmayabilir
             stamp(f"açılamadı ({e!r}); 30 sn sonra yeniden denenecek")
-            await asyncio.sleep(30)
+            ctl.set_error("Telegram'a bağlanılamadı; 30 sn'de yeniden denenecek")
+            if await _stop_or_sleep(paths, ctl, 30):
+                return
             continue
         try:
-            await run(app)
+            await run(app, ctl.on_status, ctl.quit)
             stamp("durduruldu")
             return
         except Exception as e:  # noqa: BLE001 - sürücü koptu: yeniden bağla
             stamp(f"sürücü durdu ({e!r}); 30 sn sonra yeniden açılacak")
+            ctl.set_error(f"Sürücü açılamadı: {str(e).splitlines()[0][:80]}")
         finally:
             await app.close()
-        await asyncio.sleep(30)
+        if await _stop_or_sleep(paths, ctl, 30):
+            return
 
 
 async def cmd_status(args, paths: Paths) -> None:
@@ -436,7 +534,8 @@ async def cmd_status(args, paths: Paths) -> None:
     st = read_status(paths.home)
     running = st is not None and _is_running(paths)
     if getattr(args, "quiet", False):           # kurulum programı için: 0 açık, 3 kapalı
-        if not running:
+        # sürücüsü açılamamış simge de açık sayılır: kurulum onu kapatıp yeniden başlatır
+        if not running and not _tray_running(paths):
             sys.exit(3)
         return
     if not running:
@@ -463,7 +562,26 @@ async def cmd_status(args, paths: Paths) -> None:
 async def cmd_stop(args, paths: Paths) -> None:
     from .mount import read_status, stop_file
     if read_status(paths.home) is None or not _is_running(paths):
-        print("Sürücü zaten kapalı.")
+        if not _tray_running(paths):
+            print("Sürücü zaten kapalı.")
+            return
+        # sürücü açılamamış, simge bekliyor (ör. hatırlanan parola yok): onu kapat
+        if getattr(args, "only_ours", False):
+            from .autostart import is_ours
+            if sys.platform == "win32" and not is_ours(paths):
+                print("Açık TgDisk başka bir kuruluma ait; dokunulmadı.")
+                sys.exit(4)
+        stop_file(paths.home).touch()
+        end = time.monotonic() + STOP_WAIT_SECONDS
+        while _tray_running(paths) or _is_running(paths):
+            if time.monotonic() > end:
+                # açılış kurtarması sürüyor olabilir: istek yerinde kalır, süreç görünce kapanır
+                print("TgDisk henüz kapanmadı (önceki oturumdan kalan dosyaları gönderiyor "
+                      "olabilir); kapatma isteği bekliyor.")
+                sys.exit(5)
+            await asyncio.sleep(0.5)
+        stop_file(paths.home).unlink(missing_ok=True)
+        print("TgDisk kapandı.")
         return
     if getattr(args, "only_ours", False):
         from .autostart import is_ours
@@ -472,7 +590,8 @@ async def cmd_stop(args, paths: Paths) -> None:
             print("Açık sürücü başka bir TgDisk kurulumuna ait; dokunulmadı.")
             sys.exit(4)
     stop_file(paths.home).touch()
-    print("Durdurma isteği gönderildi; bekleyen yüklemeler bitince kapanacak...")
+    print("Durdurma isteği gönderildi; o an yüklenen dosya bitince kapanacak "
+          "(kalanlar sürücü yeniden açılınca yüklenir)...")
     last = None
     while _is_running(paths):
         st = read_status(paths.home)
@@ -556,13 +675,30 @@ async def cmd_put(args, paths: Paths) -> None:
         target = app.index.try_resolve(dest)
         if target is not None and target.is_dir:
             dest = norm_path(f"{dest}/{src.name}")
+        if src.is_dir() and not args.recursive:
+            raise AppError(f"{src} bir klasör (klasör için -r)")
+        if not getattr(args, "evet", False) and not _confirm_bulk(app, paths, src):
+            print("Vazgeçildi.")
+            return
         if src.is_dir():
-            if not args.recursive:
-                raise AppError(f"{src} bir klasör (klasör için -r)")
             await _put_tree(app, src, dest)
         else:
             await _put_one(app, src, dest)
     await with_app(paths, run)
+
+
+def _confirm_bulk(app: App, paths: Paths, src: Path) -> bool:
+    """Günlük güvenli sınırı aşacak toplu yüklemede sorar (--evet ile sorulmaz)."""
+    from .limit import Limiter, bulk_warning
+    if src.is_dir():
+        sizes = [(Path(r) / f).stat().st_size for r, _, fs in os.walk(src) for f in fs]
+    else:
+        sizes = [src.stat().st_size]
+    msg = bulk_warning(Limiter(app.index, app.cfg, paths.home), sum(sizes), len(sizes))
+    if msg is None:
+        return True
+    print(msg)
+    return input("Devam edilsin mi? [e/H] ").strip().lower() in ("e", "evet")
 
 
 async def _put_one(app: App, src: Path, dest: str) -> None:
@@ -728,7 +864,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_status)
     sp.add_parser("start", help="sürücüyü pencere açmadan arka planda başlat"
                   ).set_defaults(fn=cmd_start)
-    p = sp.add_parser("stop", help="sürücüyü yüklemeler bitince kapat")
+    p = sp.add_parser("stop", help="sürücüyü o an yüklenen dosya bitince kapat")
     p.add_argument("--only-ours", action="store_true",
                    help="yalnız bu programın açılış kaydıysa kapat; değilse çıkış kodu 4")
     p.set_defaults(fn=cmd_stop)
@@ -754,6 +890,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("local")
     p.add_argument("remote")
     p.add_argument("-r", "--recursive", action="store_true")
+    p.add_argument("--evet", action="store_true",
+                   help="günlük güvenli sınır aşılsa da sormadan yükle")
     p.set_defaults(fn=cmd_put)
 
     p = sp.add_parser("get", help="indir")

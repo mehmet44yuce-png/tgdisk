@@ -45,7 +45,7 @@ git clone https://github.com/mehmet44yuce-png/tgdisk.git
 cd tgdisk
 python -m venv .venv
 .venv\Scripts\activate
-pip install -e .[dev]
+pip install -e .[dev,gui]       # gui: saat yanındaki simge ve pencereler
 tgdisk init
 ```
 
@@ -69,6 +69,38 @@ Veriler `%LOCALAPPDATA%\TgDisk` altında durur (`--home` ya da `TGDISK_HOME` ile
 | `index.db` | Klasör ağacı ve parça eşlemesi (kanalda şifreli kopyası da tutulur) |
 | `config.json` | API ID, kanal kimliği, sürücü ayarları |
 | `cache\` | rclone ön belleği (varsayılan en fazla 20 GB) |
+
+## Saatin yanındaki simge ve güncellemeler
+
+`T:` arka planda açıldığında saatin yanında TgDisk simgesi gelir (Windows 11 yeni simgeleri
+önce **^** okunun altına koyar; sürekli görünsün isterseniz oradan görev çubuğuna sürükleyin).
+Menüsünde sürücünün durumu, `T:` sürücüsünü açma, **Güncellemeler** (sürüm sürüm neler
+değişti), **Ayarlar** (kurulum sihirbazı) ve **Sürücüyü kapat** vardır. Sürücü açılamazsa
+(ör. parola hatırlanmamışsa) simge yine gelir ve nedenini söyler; çift tıklamak sihirbazı açar.
+Başlat menüsündeki **TgDisk** kısayolu kapalı sürücüyü yeniden başlatır.
+
+Kurulum programıyla kurulan TgDisk yeni sürümü kendisi bulur: açılışta **Şimdi güncelle /
+Sonra** diye sorar; çalışırken çıkan sürüm için simgede "Güncelleme var" satırı belirir.
+İndirilen kurulum dosyası, sürümle yayınlanan SHA-256 özetiyle doğrulanır; tutmazsa
+çalıştırılmaz. Kurulum dosyası kod imzalı değildir: güncellemenin güveni GitHub sürüm
+sayfasına ve bu özete dayanır. Pencerelerin ve sayfaların sağ üstündeki `S-0001`, `P-0001`
+gibi kodlar tıklayınca kopyalanır; bir sorunu bildirirken nerede olduğunuzu söylemeye yarar.
+
+### Toplu yükleme sınırı
+
+Kısa sürede çok fazla yükleme Telegram hesabının kısıtlanmasına yol açabilir. Bu yüzden son
+24 saatte yüklenen miktar izlenir (varsayılan sınır **20 GB / 2.000 dosya**; `config.json` →
+`gunluk_sinir_gb`, `gunluk_sinir_dosya`). Bekleyenlerle birlikte sınır aşılınca bir pencere
+durumu, tahmini süreyi ve ön bellek diskinde kalan yeri gösterir:
+
+- **Güvenli hızda yükle** (varsayılan; cevap verilmezse de bu geçerlidir): sınıra ulaşınca
+  yeni dosyalar bilgisayarda bekler, ertesi gün kendiliğinden gönderilir. Hiçbir dosya kaybolmaz.
+- **Riski alıyorum, hepsini yükle**: sınır bu toplu iş için kalkar (kuyruk boşalınca ya da
+  24 saat sonra yeniden devreye girer).
+
+Sürücü kapatılırken yalnız o an gönderilen dosya beklenir; kuyruktakiler ön bellekte kalır ve
+sürücü yeniden açılınca (yine sınıra uyarak) gönderilir. `tgdisk put` sınırı aşacaksa önce
+sorar (`--evet` ile sormaz); komut satırı yüklemesi yavaşlatılmaz ama günlük toplama sayılır.
 
 ## Başka bir bilgisayardan kullanma
 
@@ -94,7 +126,8 @@ Kurulum dosyasını kendiniz üretmek için (Windows, Python 3.12, Inno Setup 6)
 
 ```powershell
 pip install -e .[gui,build]
-python packaging/build.py      # dist\TgDisk-Kurulum-<sürüm>.exe
+python packaging/build.py      # dist\TgDisk-Kurulum-<sürüm>.exe (+ .sha256, guncellemeler.json)
+python packaging/publish.py --dry-run   # yayın öncesi denetim; --dry-run olmadan GitHub'a yükler
 ```
 
 Aynı dosyayı iki bilgisayarda aynı anda kaydederseniz kanala **en son ulaşan** geçerli olur;
@@ -108,7 +141,7 @@ tgdisk mount                        T: sürücüsünü bu pencerede aç (Ctrl+C 
 tgdisk autostart on|off [--now]     Windows açılışında gizli başlat / kapat
 tgdisk status                       sürücü açık mı, bekleyen yükleme var mı
 tgdisk start                        sürücüyü pencere açmadan arka planda başlat
-tgdisk stop                         yüklemeler bitince sürücüyü kapat
+tgdisk stop                         o an yüklenen dosya bitince sürücüyü kapat
 tgdisk remember | forget            bu bilgisayarda parolayı hatırla / unut
 tgdisk kurulum-kodu                 diğer bilgisayarın kurulum sihirbazı için kod
 tgdisk join [--recovery]            başka bilgisayardaki TgDisk'e katıl
@@ -116,7 +149,7 @@ tgdisk join [--recovery]            başka bilgisayardaki TgDisk'e katıl
 tgdisk info                         kullanım özeti
 tgdisk ls [yol] [-l]                listele
 tgdisk mkdir [-p] /Arşiv/2026       klasör oluştur
-tgdisk put video.mp4 /Arşiv/2026/   yükle  (klasör için -r)
+tgdisk put video.mp4 /Arşiv/2026/   yükle  (klasör için -r; günlük sınır sorusunu --evet geçer)
 tgdisk get /Arşiv/2026/video.mp4 .  indir  (klasör için -r)
 tgdisk mv /a.txt /Belgeler/         taşı / yeniden adlandır
 tgdisk rm [-r] /eski                çöp kutusuna at
@@ -155,6 +188,9 @@ klasörü), sürücü başlatma ayarları ve Windows anahtar saklama testleri.
 - Yükleme hızı bağlantıya bağlı (denemede ~2,5 MB/s). Yarıda kesilen büyük bir dosya
   sonraki açılışta baştan gönderilir.
 - Çok sayıda küçük dosya yavaştır (her biri ayrı mesaj).
+- Kurulum dosyası kod imzalı değildir: Windows ilk çalıştırmada "bilinmeyen yayımcı" uyarısı
+  verebilir. Otomatik güncelleme yalnız bu deponun GitHub sürümlerinden ve özeti tutan
+  dosyayla yapılır.
 - Bilgisayarlar arası eşitleme anlık değildir: bir değişiklik diğerinde yaklaşık bir dakikada görünür.
 - Aynı adlı dosya iki bilgisayarda aynı anda kaydedilirse kanala son ulaşan geçerli olur,
   diğeri Çöp Kutusu'na gider (kaybolmaz).
@@ -168,5 +204,5 @@ klasörü), sürücü başlatma ayarları ve Windows anahtar saklama testleri.
 | 1 | Şifreleme, parçalama, SQLite dizin, CLI | ✅ |
 | 2 | WebDAV + rclone/WinFsp ile `T:` sürücüsü, parolasız açılış, otomatik başlatma, çöp kutusu klasörü | ✅ |
 | 3 | Dizin eşitleme (birden çok bilgisayar, `tgdisk join`) ✅ · devam ettirilebilir yükleme ⏳ | ⏳ |
-| 4 | Tek dosyalık kurulum programı ✅ · katılma sihirbazı ✅ · tepsi simgesi ⏳ | ⏳ |
+| 4 | Tek dosyalık kurulum programı ✅ · katılma sihirbazı ✅ · tepsi simgesi ✅ · otomatik güncelleme ✅ | ✅ |
 | 5 | Küçük dosya paketleme, dedup, çoklu hesap | ⏳ |

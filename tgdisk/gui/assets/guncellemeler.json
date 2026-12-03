@@ -1,0 +1,38 @@
+[
+  {
+    "surum": "0.3.0",
+    "tarih": "2026-12-03",
+    "baslik": "Tepsi simgesi ve kendiliğinden güncelleme",
+    "maddeler": [
+      {"tur": "yeni", "metin": "Saatin yanında TgDisk simgesi: sürücüyü açma, durum, güncellemeler ve ayarlar tek tıkla.", "yer": "Tepsi simgesi"},
+      {"tur": "yeni", "metin": "Yeni sürüm çıkınca TgDisk açılışta sorar; onay verilince indirip kurar ve T: kendiliğinden geri açılır.", "yer": "Tepsi simgesi > Güncelleme var", "kod": "P-0002"},
+      {"tur": "yeni", "metin": "Güncellemeler penceresi: her sürümde neyin değiştiği, arama ve türe göre süzme.", "yer": "Tepsi simgesi > Güncellemeler", "kod": "P-0001"},
+      {"tur": "yeni", "metin": "Her sayfanın ve pencerenin köşesinde tıklayınca kopyalanan bir kod var; sorun bildirirken bu kodu yazabilirsiniz.", "yer": "Tüm sayfalar"},
+      {"tur": "guvenlik", "metin": "Bir anda çok büyük ya da çok dosyalı yüklemede uyarı çıkar; cevap vermezseniz günde en çok 20 GB / 2.000 dosya yüklenir, isterseniz riski alıp hepsini gönderebilirsiniz.", "yer": "Tepsi simgesi > Toplu yükleme", "kod": "P-0003"},
+      {"tur": "yeni", "metin": "Sürücü harfi kurulum sihirbazından değiştirilebilir; sürücü yeni harfle yeniden açılır.", "yer": "Kurulum sihirbazı (kurulu bilgisayarda)", "kod": "S-0008"},
+      {"tur": "yeni", "metin": "Başlat menüsündeki TgDisk kısayolu kapatılmış sürücüyü yeniden açar.", "yer": "Başlat menüsü > TgDisk"}
+    ]
+  },
+  {
+    "surum": "0.2.0",
+    "tarih": "2026-12-02",
+    "baslik": "Kurulum programı ve iki bilgisayar",
+    "maddeler": [
+      {"tur": "yeni", "metin": "Tek dosyalık kurulum programı: komut yazmadan kurulur, Windows açılışında T: kendiliğinden gelir.", "yer": "Kurulum programı"},
+      {"tur": "yeni", "metin": "İkinci bir bilgisayar kurulum koduyla ve telefondan QR okutarak aynı T: sürücüsüne bağlanır.", "yer": "Kurulum sihirbazı", "kod": "S-0002"},
+      {"tur": "yeni", "metin": "İki bilgisayarda aynı dosyalar: bir bilgisayarda yapılan değişiklik diğerinde de görünür.", "yer": "T: sürücüsü"},
+      {"tur": "iyilestirme", "metin": "Kurulu bilgisayarda sihirbaz sürücüyü başlatır, parolayı hatırlatır ve kurulum kodunu gösterir.", "yer": "Kurulum sihirbazı (kurulu bilgisayarda)", "kod": "S-0008"},
+      {"tur": "iyilestirme", "metin": "Telegram bekletirse ne kadar süreceği durum satırında ve günlükte görünür.", "yer": "tgdisk status"}
+    ]
+  },
+  {
+    "surum": "0.1.0",
+    "tarih": "2026-12-02",
+    "baslik": "İlk sürüm",
+    "maddeler": [
+      {"tur": "yeni", "metin": "Dosyalar şifrelenip özel bir Telegram kanalında saklanır; Telegram'a dosya adı ya da klasör yapısı gitmez.", "yer": "Komut satırı"},
+      {"tur": "yeni", "metin": "T: sürücüsü: dosyalar Gezgin'de normal bir disk gibi açılır, kopyalanır ve silinir.", "yer": "T: sürücüsü"},
+      {"tur": "yeni", "metin": "Silinen dosyalar T:\\Çöp Kutusu klasörüne gider ve oradan geri alınabilir.", "yer": "T:\\Çöp Kutusu"}
+    ]
+  }
+]

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tgdisk"
-version = "0.2.0"
+version = "0.3.0"
 description = "Telegram tabanlı, uçtan uca şifreli sanal disk"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,7 +20,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
-gui = ["pywebview>=5", "qrcode>=7.4"]
+gui = ["pywebview>=5", "qrcode>=7.4", "pystray>=0.19", "Pillow>=10"]
 build = ["pyinstaller>=6.10"]
 
 [project.scripts]

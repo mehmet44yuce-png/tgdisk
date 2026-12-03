@@ -51,6 +51,43 @@ body {
 
 .band-text { flex: 1; min-width: 0; }
 
+.band-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  align-self: flex-start;
+}
+
+/* sayfa / pencere kodu: tıklayınca panoya kopyalanır */
+.kod {
+  padding: 3px 8px;
+  border: 1px solid rgba(233, 239, 237, 0.35);
+  border-radius: 4px;
+  background: transparent;
+  color: #e9efed;
+  font: 600 12px/1.3 "Cascadia Mono", Consolas, monospace;
+  cursor: pointer;
+}
+
+.kod:hover { border-color: var(--brass); }
+
+.band-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: #b7c7c3;
+  font: 13px var(--body);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.band-link:hover { color: #e9efed; }
+
+.drive-row { display: flex; gap: 10px; align-items: center; margin: 4px 0 8px; }
+.drive-row label { margin: 0; }
+.drive-row select { padding: 6px 8px; font: 15px var(--body); }
+
 .band-title {
   margin: 0 0 10px;
   font: 600 17px/1.2 var(--head);

@@ -71,9 +71,98 @@ def winfsp_installed() -> bool:
     return False
 
 
+def _recovered_name(index, remote: str) -> str:
+    """'/k/a.txt' → '/k/a (kurtarılan).txt' (o da varsa sayı eklenir)."""
+    parent, name = remote.rsplit("/", 1)
+    stem, dot, ext = name.rpartition(".")
+    if not dot or not stem:
+        stem, ext, dot = name, "", ""
+    n = 1
+    while True:
+        tag = " (kurtarılan)" if n == 1 else f" (kurtarılan {n})"
+        cand = f"{parent}/{stem}{tag}{dot}{ext}"
+        if index.try_resolve(cand) is None:
+            return cand
+        n += 1
+
+
+async def recover_stranded(cache_dir: Path, disk, say=print, limiter=None,
+                           home: Path | None = None) -> list[str]:
+    """rclone başlamadan önce çağrılır. rclone her oturumda yeni bir ön bellek klasörü
+    (`:webdav{xxxx}`) açar; kapanırken Telegram'a gönderilmemiş dosyalar eski klasörde
+    sahipsiz kalır ve eski klasörler ön bellek sınırına sayılmadan büyür. Bu yüzden: her
+    eski klasördeki yüklenmemiş dosyayı Telegram'a yükler (aynı adlı dosya varsa yeni sürüm
+    olur, eskisi çöp kutusuna gider), sonra klasörü siler. Dönüş: kurtarılan yollar."""
+    meta_root = Path(cache_dir) / "vfsMeta"
+    if not meta_root.is_dir():
+        return []
+    done: list[str] = []
+    for ns in sorted(meta_root.iterdir()):
+        if not ns.is_dir():
+            continue
+        keep = False                      # okunamayan kayıt varsa klasör silinmez
+        for meta in sorted(p for p in ns.rglob("*") if p.is_file()):
+            try:
+                info = json.loads(meta.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                keep = True
+                continue
+            if not info.get("Dirty"):
+                continue
+            rel = meta.relative_to(ns)
+            data = Path(cache_dir) / "vfs" / ns.name / rel
+            if not data.is_file():
+                continue
+            if home is not None and stop_file(home).exists():
+                return done               # kapatma istendi: kalanlar yerinde kalır
+            if limiter is not None and limiter.allow(data.stat().st_size) > 0:
+                keep = True               # günlük sınır dolu: sonraki açılışta sırası gelir
+                continue
+            remote = "/" + rel.as_posix()
+            current = disk.index.try_resolve(remote)
+            if current is not None and (current.is_dir
+                                        or current.mtime >= data.stat().st_mtime):
+                # o arada daha yeni bir kopya kaydedilmiş: üstüne geçme, yanına koy
+                remote = _recovered_name(disk.index, remote)
+            parent = remote.rsplit("/", 1)[0] or "/"
+            if parent != "/":
+                await disk.mkdir(parent, parents=True)
+            with open(data, "rb") as f:
+                await disk.put_stream(f, data.stat().st_size, remote, data.stat().st_mtime)
+            data.unlink(missing_ok=True)
+            meta.unlink(missing_ok=True)
+            done.append(remote)
+            say(f"Kurtarıldı (önceki oturumdan yüklenmemiş kalmıştı): {remote}")
+        if not keep:                      # eski oturumun ön belleği: yer açılsın
+            shutil.rmtree(Path(cache_dir) / "vfs" / ns.name, ignore_errors=True)
+            shutil.rmtree(ns, ignore_errors=True)
+    return done
+
+
+def queued_bytes(cache_dir: Path) -> tuple[int, int]:
+    """rclone ön belleğinde Telegram'a henüz gönderilmemiş (Dirty) dosyaların toplamı."""
+    meta_root = Path(cache_dir) / "vfsMeta"
+    total = files = 0
+    if not meta_root.is_dir():
+        return 0, 0
+    for meta in meta_root.rglob("*"):
+        try:
+            if not meta.is_file():
+                continue
+            info = json.loads(meta.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(info, dict) and info.get("Dirty"):
+            total += int(info.get("Size") or 0)
+            files += 1
+    return total, files
+
+
 def rclone_args(rclone: str, drive: str, cache_dir: Path, cache_size: str,
                 rc_port: int, log_file: Path) -> list[str]:
     return [
+        # rclone ön bellek klasörünü bağlantı ayarlarından (port, jeton) türetir: her oturumda
+        # yeni bir klasör açılır. Eski oturumlarda yüklenmemiş kalanları recover_stranded alır.
         rclone, "mount", ":webdav:", drive,
         "--vfs-cache-mode", "full",          # yazılanlar önce yerel ön belleğe
         "--vfs-cache-max-size", cache_size,
@@ -222,7 +311,8 @@ class _Server(uvicorn.Server):
 # ---------------------------------------------------------------- çalıştırma
 
 
-async def run_mount(app: App, say=print, interactive: bool = True) -> None:
+async def run_mount(app: App, say=print, interactive: bool = True, on_status=None,
+                    quit_event=None) -> None:
     cfg = app.cfg
     if not winfsp_installed():
         raise MountError("WinFsp kurulu değil. Kurmak için: winget install WinFsp.WinFsp")
@@ -232,6 +322,13 @@ async def run_mount(app: App, say=print, interactive: bool = True) -> None:
         raise MountError(f"{drive} sürücüsü zaten kullanımda")
     cache_dir = Path(cfg.mount_cache_dir) if cfg.mount_cache_dir else app.paths.home / "cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
+    from .limit import Limiter
+    limiter = Limiter(app.index, cfg, app.paths.home, cache_dir=cache_dir)
+    try:
+        await recover_stranded(cache_dir, app.disk, say, limiter=limiter, home=app.paths.home)
+    except Exception as e:  # noqa: BLE001 - girdiler yerinde kalır, sonraki açılışta yeniden
+        say(f"Uyarı: önceki oturumdan kalan yüklemeler şimdi gönderilemedi ({e}); "
+            "sonraki açılışta yeniden denenecek.")
     log_file = app.paths.home / "rclone.log"
     conf = app.paths.home / "rclone.conf"
     conf.touch(exist_ok=True)
@@ -243,7 +340,8 @@ async def run_mount(app: App, say=print, interactive: bool = True) -> None:
     port = sock.getsockname()[1]
     rc_port = _free_port()
 
-    dav = create_app(app.disk, token, quota_total=cfg.mount_quota_gb * 1024 ** 3)
+    dav = create_app(app.disk, token, quota_total=cfg.mount_quota_gb * 1024 ** 3,
+                     limiter=limiter)
     server = _Server(uvicorn.Config(dav, log_level="warning", access_log=False, lifespan="off"))
     server_task = asyncio.create_task(server.serve(sockets=[sock]))
     while not server.started:
@@ -266,7 +364,8 @@ async def run_mount(app: App, say=print, interactive: bool = True) -> None:
         say("Uyarı: pencere çarpıyla kapatılırsa sürücü askıda kalabilir; Ctrl+C kullanın.")
 
     home = app.paths.home
-    stop_file(home).unlink(missing_ok=True)       # eski bir durdurma isteği kalmasın
+    # eski durdurma isteği süreç başında silinir (cli); burada silinirse açılış sırasında
+    # gelen gerçek istek kaybolurdu
     rc = httpx.AsyncClient(base_url=f"http://127.0.0.1:{rc_port}", auth=(rc_user, rc_pass),
                            timeout=10)
     sync_stop = asyncio.Event()
@@ -288,7 +387,8 @@ async def run_mount(app: App, say=print, interactive: bool = True) -> None:
         else:
             say(f"{drive} sürücüsü hazır.")
         try:
-            await _watch(proc, rc, say, home, drive, status)
+            await _watch(proc, rc, say, home, drive, status, limiter=limiter,
+                         cache_dir=cache_dir, on_status=on_status, quit_event=quit_event)
         except asyncio.CancelledError:
             pass
         await _drain(proc, rc, say, home, drive, status)
@@ -337,13 +437,19 @@ async def _stats(rc: httpx.AsyncClient) -> dict | None:
         return None
 
 
+WATCH_SECONDS = 2
+QUEUE_SCAN_EVERY = 15          # ön bellek taraması ~30 sn'de bir (her turda değil)
+
+
 async def _watch(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
-                 drive: str, sync_status=lambda: {}) -> None:
+                 drive: str, sync_status=lambda: {}, limiter=None, cache_dir: Path | None = None,
+                 on_status=None, quit_event=None) -> None:
     """Sürücü açıkken: bekleyen yüklemeleri ve Telegram'ın bekletmesini gösterir;
-    `tgdisk stop` isteği gelince döner."""
-    last, told_wait = 0, 0.0
+    `tgdisk stop` isteği gelince döner. limiter verilirse rclone kuyruğu günlük sınıra
+    beslenir; on_status (tepsi) her turda durum sözlüğünü alır."""
+    last, told_wait, turn, queued = 0, 0.0, 0, (0, 0)
     while proc.poll() is None:
-        if stop_file(home).exists():
+        if stop_file(home).exists() or (quit_event is not None and quit_event.is_set()):
             stop_file(home).unlink(missing_ok=True)
             say("Durdurma isteği alındı.")
             return
@@ -359,26 +465,44 @@ async def _watch(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
         if wait and wait > told_wait + 60:       # yeni ya da uzayan bekletme: bir kez söyle
             say(f"  {wait_message(wait)}")
             told_wait = wait
-        _write_status(home, drive, last, extra)
-        await asyncio.sleep(2)
+        if limiter is not None:
+            if cache_dir is not None and turn % QUEUE_SCAN_EVERY == 0:
+                queued = await asyncio.to_thread(queued_bytes, cache_dir)
+            limiter.set_queue(queued[0], max(queued[1], last))
+            extra = {**extra, "limit": limiter.state()}
+            if limiter.should_prompt():
+                extra["toplu_sor"] = True
+                if on_status is None:
+                    lim = extra["limit"]
+                    say(f"  Toplu yükleme: {lim['bekleyen_gb']} GB / {lim['bekleyen_dosya']} "
+                        f"dosya bekliyor. Güvenli hızda günde en çok {lim['sinir_gb']} GB "
+                        f"yüklenir (yaklaşık {lim['tahmini_gun']} gün).")
+        turn += 1
+        _write_status(home, drive, last, {k: v for k, v in extra.items() if k != "toplu_sor"})
+        if on_status is not None:
+            with contextlib.suppress(Exception):          # tepsi hatası sürücüyü düşürmesin
+                on_status({"drive": drive, "pending": last, **extra})
+        await asyncio.sleep(WATCH_SECONDS)
     raise MountError("rclone beklenmedik şekilde kapandı; ayrıntı: rclone.log")
 
 
 async def _drain(proc: subprocess.Popen, rc: httpx.AsyncClient, say, home: Path,
                  drive: str, sync_status=lambda: {}) -> None:
-    """Bekleyen yüklemeler bitene kadar bekler. Ctrl+C ya da ikinci `tgdisk stop` vazgeçirir."""
+    """Şu anda Telegram'a gönderilmekte olan dosya bitene kadar bekler; kuyrukta bekleyenler
+    ön bellekte kalır ve sonraki açılışta (günlük sınıra uyarak) gönderilir
+    (`recover_stranded`). Ctrl+C ya da ikinci `tgdisk stop` vazgeçirir."""
     told = False
     try:
         while proc.poll() is None:
             if stop_file(home).exists():
                 return
             st = await _stats(rc)
-            n = pending_uploads(st) if st else 0
-            _write_status(home, drive, n, sync_status())
+            n = int(((st or {}).get("diskCache") or {}).get("uploadsInProgress") or 0)
+            _write_status(home, drive, pending_uploads(st) if st else 0, sync_status())
             if n == 0:
                 return
             if not told:
-                say(f"\n{n} dosya hâlâ Telegram'a gönderiliyor; bitince kapanacak.")
+                say(f"\n{n} dosya şu anda Telegram'a gönderiliyor; bitince kapanacak.")
                 say("Hemen kapatmak için Ctrl+C'ye tekrar basın "
                     "(kalanlar sonraki açılışta gönderilir).")
                 told = True

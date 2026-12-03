@@ -96,3 +96,48 @@ class Platform:
 
     def open_url(self, url: str) -> None:
         webbrowser.open(url)
+
+    def free_letters(self, current: str) -> list[str]:
+        """Seçilebilir sürücü harfleri: boş olanlar ve TgDisk'in şu anki harfi."""
+        return [f"{c}:" for c in "DEFGHIJKLMNOPQRSTUVWXYZ"
+                if f"{c}:" == current.upper() or not os.path.exists(f"{c}:\\")]
+
+    def stop_drive(self, paths: Paths) -> bool:
+        from ..mount import stop_file
+        stop_file(paths.home).write_text("", encoding="utf-8")
+        return True
+
+    def copy_text(self, text: str) -> bool:
+        return copy_to_clipboard(text)
+
+    def launch_window(self, name: str, paths: Paths) -> None:
+        from .windows import launch_window
+        launch_window(name, paths)
+
+
+def copy_to_clipboard(text: str) -> bool:
+    """Windows panosuna metin yazar (ctypes; ek kitaplık yok)."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+    kernel32.GlobalAlloc.restype = wintypes.HGLOBAL
+    kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+    user32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+    data = (text + "\0").encode("utf-16-le")
+    if not user32.OpenClipboard(None):
+        return False
+    try:
+        user32.EmptyClipboard()
+        h = kernel32.GlobalAlloc(0x0002, len(data))          # GMEM_MOVEABLE
+        if not h:
+            return False
+        p = kernel32.GlobalLock(h)
+        ctypes.memmove(p, data, len(data))
+        kernel32.GlobalUnlock(h)
+        return bool(user32.SetClipboardData(13, h))           # CF_UNICODETEXT
+    finally:
+        user32.CloseClipboard()

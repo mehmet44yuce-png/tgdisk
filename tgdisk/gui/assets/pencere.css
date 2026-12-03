@@ -1,0 +1,122 @@
+/* Tepsi pencereleri (P-0001..P-0004): style.css'in üstüne */
+
+body.win { user-select: none; }
+
+.band-version { font-size: 12px; color: #b7c7c3; }
+
+body.win main, .pane { max-width: none; }
+.pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.pane[hidden] { display: none !important; }
+.pane.pad { padding: 20px 28px 8px; overflow-y: auto; }
+.pane.pad > * { max-width: 40em; }
+
+.big { font: 600 18px/1.35 var(--head); }
+
+/* ---------------------------------------------- Güncellemeler */
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+  padding: 14px 22px;
+  border-bottom: 1px solid var(--line);
+}
+
+.filters input[type="search"] { width: 240px; }
+
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.chip {
+  padding: 5px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--ink);
+  font: 600 13px var(--body);
+  cursor: pointer;
+}
+
+.chip .count { color: var(--muted); font-weight: 400; }
+.chip.on { background: var(--vault); border-color: var(--vault); color: #fff; }
+.chip.on .count { color: #b7c7c3; }
+
+.log { flex: 1; min-height: 0; display: grid; grid-template-columns: 150px 1fr; }
+
+.versions {
+  overflow-y: auto;
+  padding: 10px 0;
+  border-right: 1px solid var(--line);
+  background: #eef2f0;
+}
+
+.version-link {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  padding: 7px 16px;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: 13px "Cascadia Mono", Consolas, monospace;
+  text-align: left;
+  cursor: pointer;
+}
+
+.version-link:hover { background: #e2e9e6; }
+.version-link.unread .vnum { font-weight: 700; color: var(--vault); }
+.vdate { color: var(--muted); font-size: 12px; }
+
+.cards { overflow-y: auto; padding: 16px 22px 20px; }
+
+.release { margin-bottom: 22px; }
+
+.release-head { display: flex; gap: 10px; align-items: baseline; margin-bottom: 8px; }
+
+.vchip {
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--vault);
+  color: #fff;
+  font: 600 12px "Cascadia Mono", Consolas, monospace;
+}
+
+.rdate { color: var(--muted); font-size: 14px; }
+.rtitle { font-weight: 600; }
+.new-badge { color: var(--brass-dark); font-weight: 700; font-size: 13px; }
+
+.item {
+  margin: 0 0 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: #fff;
+}
+
+.item-line { margin: 0; }
+.item-meta { display: flex; gap: 10px; align-items: center; margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+
+.tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 1px 7px;
+  border: 1px solid;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+.tag-yeni { color: #1d7a4f; border-color: #a9dcc2; background: #effaf4; }
+.tag-iyilestirme { color: #2459a6; border-color: #b4cbee; background: #f0f5fd; }
+.tag-duzeltme { color: #9a6200; border-color: #ecd09a; background: #fdf7ea; }
+.tag-guvenlik { color: var(--error); border-color: #e6b7b0; background: #fcf1ef; }
+
+.kod-light { border-color: var(--line); color: var(--ink); background: #f4f6f5; }
+
+.empty { padding: 20px 0; }
+
+/* ---------------------------------------------- Yeni sürüm */
+
+.notes { margin: 10px 0 14px; }
+.notes .item-line { margin: 0 0 8px; }

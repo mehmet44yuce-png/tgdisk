@@ -49,17 +49,19 @@ def trash_name(node: Node) -> str:
     return f"{base} [{node.id}]{ext}"
 
 
-def create_app(disk: Disk, token: str, quota_total: int) -> Starlette:
-    dav = _Dav(disk, token, quota_total)
+def create_app(disk: Disk, token: str, quota_total: int, limiter=None) -> Starlette:
+    """limiter: tgdisk.limit.Limiter; verilirse günlük sınırı aşan PUT ertelenir."""
+    dav = _Dav(disk, token, quota_total, limiter)
     return Starlette(routes=[Route("/{path:path}", dav.handle, methods=METHODS)])
 
 
 class _Dav:
-    def __init__(self, disk: Disk, token: str, quota_total: int):
+    def __init__(self, disk: Disk, token: str, quota_total: int, limiter=None):
         self.disk = disk
         self.index = disk.index
         self._auth = f"Bearer {token}".encode()
         self.quota_total = quota_total
+        self.limiter = limiter
 
     async def handle(self, request: Request) -> Response:
         got = request.headers.get("authorization", "").encode()
@@ -195,6 +197,17 @@ class _Dav:
         existing = self.index.child(parent.id, name)
         if existing is not None and existing.is_dir:
             return Response(status_code=405)
+        if self.limiter is not None:
+            # Güvenli hız: günlük sınır doluysa geçici hata; rclone dosyayı ön bellekte tutup
+            # vazgeçmeden yeniden dener (gerçek rclone ile denendi: scripts/rclone_deneme.py)
+            try:
+                size_hint = int(request.headers.get("content-length") or 0)
+            except ValueError:
+                size_hint = 0
+            wait = self.limiter.allow(size_hint)
+            if wait > 0:
+                return Response(status_code=503,
+                                headers={"Retry-After": str(int(min(wait, 3600)) or 1)})
         spool = self.disk.tmp_dir / f"{secrets.token_hex(8)}.spool"
         try:
             size = 0
