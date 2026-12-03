@@ -127,7 +127,14 @@ def test_version_matches_pyproject():
     import tgdisk
     pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert f'version = "{tgdisk.__version__}"' in pyproject
-    assert tgdisk.__version__ == "0.3.0"
+    assert tgdisk.__version__ == "0.3.1"
+
+
+def test_iss_shows_copyright_line():
+    iss = _iss()
+    assert re.search(r"^BeveledLabel=www\.guvengroup\.com\.tr · Her hakkı saklıdır\s*$", iss, re.M)
+    assert "Her hakkı saklıdır" in (ROOT / "tgdisk" / "gui" / "assets" / "index.html").read_text(
+        encoding="utf-8")
 
 
 def test_spec_bundles_tray_libraries():
@@ -161,7 +168,13 @@ def test_release_assets_written(tmp_path):
         ROOT / "tgdisk" / "gui" / "assets" / "guncellemeler.json").read_bytes()
 
 
-def _assets(tmp_path, version="0.3.0"):
+def _v():
+    import tgdisk
+    return tgdisk.__version__
+
+
+def _assets(tmp_path, version=None):
+    version = version or _v()
     build = _load("build")
     tmp_path.mkdir(parents=True, exist_ok=True)
     exe = tmp_path / f"TgDisk-Kurulum-{version}.exe"
@@ -174,8 +187,9 @@ def test_publish_dry_run_prints_gh_command(tmp_path, capsys):
     publish = _load("publish")
     publish.main(["--dist", str(_assets(tmp_path)), "--dry-run"])
     out = capsys.readouterr().out
-    assert "gh release create v0.3.0" in out
-    for name in ("TgDisk-Kurulum-0.3.0.exe", "TgDisk-Kurulum-0.3.0.exe.sha256",
+    v = _v()
+    assert f"gh release create v{v}" in out
+    for name in (f"TgDisk-Kurulum-{v}.exe", f"TgDisk-Kurulum-{v}.exe.sha256",
                  "guncellemeler.json"):
         assert name in out
     assert "--notes-file" in out
@@ -186,14 +200,14 @@ def test_publish_refuses_missing_or_mismatched_assets(tmp_path):
     with pytest.raises(SystemExit, match="bulunamadı"):
         publish.main(["--dist", str(tmp_path), "--dry-run"])
     d = _assets(tmp_path / "eski", version="0.2.9")
-    with pytest.raises(SystemExit, match="0.3.0"):
+    with pytest.raises(SystemExit, match=_v().replace(".", r"\.")):
         publish.main(["--dist", str(d), "--dry-run"])
 
 
 def test_publish_refuses_tampered_installer(tmp_path):
     publish = _load("publish")
     d = _assets(tmp_path)
-    (d / "TgDisk-Kurulum-0.3.0.exe").write_bytes(b"degisti")
+    (d / f"TgDisk-Kurulum-{_v()}.exe").write_bytes(b"degisti")
     with pytest.raises(SystemExit, match="SHA-256"):
         publish.main(["--dist", str(d), "--dry-run"])
 

@@ -265,6 +265,14 @@ footer {
 
 .spacer { flex: 1; }
 
+.copyright {
+  margin: 0;
+  padding: 0 28px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: center;
+}
+
 button { font: 600 15px var(--body); }
 
 .primary, .secondary {

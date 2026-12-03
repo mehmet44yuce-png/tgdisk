@@ -102,6 +102,23 @@ class Platform:
         return [f"{c}:" for c in "DEFGHIJKLMNOPQRSTUVWXYZ"
                 if f"{c}:" == current.upper() or not os.path.exists(f"{c}:\\")]
 
+    def disks(self) -> list[dict]:
+        """Geçici dosyalar için seçilebilen takılı diskler (boş yerleriyle)."""
+        import shutil
+        out = []
+        for c in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            root = f"{c}:\\"
+            try:
+                if os.path.isdir(root):
+                    free = shutil.disk_usage(root).free / 1024 ** 3
+                    out.append({"drive": f"{c}:", "free_gb": round(free, 1)})
+            except OSError:
+                continue
+        return out
+
+    def disk_present(self, drive: str) -> bool:
+        return os.path.isdir(drive.upper().rstrip("\\") + "\\")
+
     def stop_drive(self, paths: Paths) -> bool:
         from ..mount import stop_file
         stop_file(paths.home).write_text("", encoding="utf-8")

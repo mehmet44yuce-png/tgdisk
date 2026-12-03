@@ -38,6 +38,12 @@
         <select id="drive-letter"></select>
         <button type="button" class="secondary" id="drive-letter-save">Harfi değiştir</button>
       </div>
+      <p class="warn" id="cache-missing" hidden></p>
+      <div class="drive-row">
+        <label for="cache-disk">Geçici dosyalar</label>
+        <select id="cache-disk"></select>
+        <button type="button" class="secondary" id="cache-disk-save">Diski değiştir</button>
+      </div>
       <div id="remember-box" hidden>
         <p>Sürücü açılırken parola sorulmasın diye TgDisk parolanızı bir kez girin.</p>
         <label for="remember-pw">TgDisk parolası</label>
@@ -167,6 +173,12 @@
       <input type="checkbox" id="autostart" checked>
       <span>T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
     </label>
+    <div class="drive-row" id="setup-cache-row" hidden>
+      <label for="setup-cache-disk">Geçici dosyalar</label>
+      <select id="setup-cache-disk"></select>
+    </div>
+    <p class="muted">Geçici dosyalar: Telegram'a gönderilmeyi bekleyen ve son açılan dosyalar
+      burada durur (en çok 20 GB). Her zaman takılı olan bir disk seçin.</p>
     <p class="error" role="alert"></p>
   </section>
 
@@ -187,6 +199,7 @@
   <button type="button" class="secondary" id="extra" hidden></button>
   <button type="button" class="primary" id="next">Başla</button>
 </footer>
+<p class="copyright">www.guvengroup.com.tr · Her hakkı saklıdır</p>
 <script src="app.js"></script>
 </body>
 </html>

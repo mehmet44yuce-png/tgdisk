@@ -139,6 +139,26 @@ async def recover_stranded(cache_dir: Path, disk, say=print, limiter=None,
     return done
 
 
+def cache_dir_for(cfg, home: Path) -> Path:
+    """Geçici dosya klasörü; seçilen disk takılı değilse anlaşılır bir hata (tepsi ilk
+    satırı gösterir)."""
+    if not cfg.mount_cache_dir:
+        d = Path(home) / "cache"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    d = Path(cfg.mount_cache_dir)
+    root = d.anchor or str(d)
+    if not os.path.isdir(root):
+        raise MountError(f"Geçici dosya diski {root.rstrip(chr(92))} yok; takın ya da "
+                         "Ayarlar'dan başka disk seçin")
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise MountError(f"Geçici dosya klasörü açılamadı ({d}); Ayarlar'dan başka disk "
+                         "seçin") from e
+    return d
+
+
 def queued_bytes(cache_dir: Path) -> tuple[int, int]:
     """rclone ön belleğinde Telegram'a henüz gönderilmemiş (Dirty) dosyaların toplamı."""
     meta_root = Path(cache_dir) / "vfsMeta"
@@ -320,8 +340,7 @@ async def run_mount(app: App, say=print, interactive: bool = True, on_status=Non
     drive = cfg.mount_drive.rstrip("\\/")
     if os.path.exists(drive + "\\"):
         raise MountError(f"{drive} sürücüsü zaten kullanımda")
-    cache_dir = Path(cfg.mount_cache_dir) if cfg.mount_cache_dir else app.paths.home / "cache"
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = cache_dir_for(cfg, app.paths.home)
     from .limit import Limiter
     limiter = Limiter(app.index, cfg, app.paths.home, cache_dir=cache_dir)
     try:

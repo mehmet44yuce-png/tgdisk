@@ -96,12 +96,23 @@ function renderInstalled(r) {
   $("join-intro").hidden = true;
   $("winfsp-note").hidden = true;
   $("installed-panel").hidden = false;
-  $("next").textContent = "Kapat";
-  $("next").dataset.close = "1";
+  // kapalı sürücü: ana düğme onu açar (küçük ikincil düğme gözden kaçıyordu)
+  const canStart = !r.running && r.default_home && r.remembered && r.cache_ok !== false;
+  $("next").textContent = canStart ? `${drive} sürücüsünü aç` : "Kapat";
+  $("next").dataset.close = canStart ? "" : "1";
+  $("next").dataset.start = canStart ? "1" : "";
   $("drive-status").textContent = r.running ? `${drive} sürücüsü açık.`
     : `${drive} sürücüsü şu an kapalı.`;
-  $("start-now").textContent = `${drive} sürücüsünü şimdi aç`;
-  $("start-now").hidden = r.running || !r.default_home || !r.remembered;
+  $("start-now").hidden = true;
+  const miss = $("cache-missing");
+  miss.hidden = r.cache_ok !== false;
+  miss.textContent = r.cache_ok === false
+    ? `Geçici dosyaların diski (${r.cache_disk}) bu bilgisayarda bulunamadı; sürücü bu yüzden ` +
+      "açılamıyor. Takılı değilse takın ya da aşağıdan başka bir disk seçin."
+    : "";
+  fillDisks($("cache-disk"), r);
+  $("cache-disk").disabled = !r.default_home;
+  $("cache-disk-save").hidden = !r.default_home;
   $("autostart-installed-row").hidden = !r.default_home || r.autostart === "foreign";
   $("autostart-installed").checked = r.autostart === "on";
   $("autostart-foreign").hidden = !r.default_home || r.autostart !== "foreign";
@@ -126,6 +137,43 @@ function renderInstalled(r) {
     refreshInstalled();
   };
 }
+
+function fillDisks(sel, r) {
+  const opts = [new Option("TgDisk klasörü (C:, önerilen)", "", false, !r.cache_disk)];
+  for (const d of r.disks || []) {
+    if (d.drive === "C:") continue;
+    opts.push(new Option(`${d.drive} (${Math.round(d.free_gb)} GB boş)`, d.drive, false,
+      d.drive === r.cache_disk));
+  }
+  if (r.cache_disk && !(r.disks || []).some((d) => d.drive === r.cache_disk)) {
+    opts.push(new Option(`${r.cache_disk} (bulunamadı)`, r.cache_disk, false, true));
+  }
+  sel.replaceChildren(...opts);
+}
+
+async function startDrive() {
+  const r = await call(() => api().start_now());
+  if (!r) return;
+  if (!r.started) { refreshInstalled(); return; }
+  $("next").textContent = "Kapat";
+  $("next").dataset.close = "1";
+  $("next").dataset.start = "";
+  $("drive-status").textContent = `${r.drive} sürücüsü açılıyor...`;
+  waitForDrive(r.drive, 0, $("drive-status"));
+}
+
+$("cache-disk-save").addEventListener("click", async () => {
+  const r = await call(() => api().set_cache_disk($("cache-disk").value));
+  if (!r) return;
+  if (!r.restart) { refreshInstalled(); return; }
+  $("drive-status").textContent = "Sürücü kapanıyor, yeni diskle yeniden açılacak...";
+  for (let i = 0; i < 600; i++) {
+    await new Promise((res) => setTimeout(res, 2000));
+    const s = await api().state();
+    if (s.ok && !s.running) { info = s; renderInstalled(s); startDrive(); return; }
+  }
+  refreshInstalled();
+});
 
 async function refreshInstalled() {
   const r = await api().state();
@@ -340,6 +388,11 @@ async function submitUnlock() {
     if (await call(() => api().unlock(secret, recovery))) {
       $("vault-pw").value = "";
       $("vault-rk").value = "";
+      const s = await api().state();
+      if (s.ok) {
+        fillDisks($("setup-cache-disk"), s);
+        $("setup-cache-row").hidden = !s.default_home;
+      }
       show("kurulum");
     }
   } finally {
@@ -350,6 +403,8 @@ async function submitUnlock() {
 // ------------------------------------------------------------ bitiş
 
 async function submitFinish() {
+  const disk = $("setup-cache-row").hidden ? "" : $("setup-cache-disk").value;
+  if (disk && !(await call(() => api().set_cache_disk(disk)))) return;
   const r = await call(() => api().finish(info.default_home && $("autostart").checked));
   if (!r) return;
   done = r;
@@ -415,6 +470,7 @@ async function installWinfsp() {
 // ------------------------------------------------------------ düğmeler
 
 $("next").addEventListener("click", () => {
+  if ($("next").dataset.start) { startDrive(); return; }
   if ($("next").dataset.close || page() === "bitti") { api().close_window(); return; }
   ({
     baslangic: () => show("kod"),

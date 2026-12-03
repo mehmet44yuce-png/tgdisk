@@ -241,7 +241,37 @@ class Wizard:
             except (OSError, ValueError):       # yarım kurulum: ayar dosyası yok / bozuk
                 out["drive"] = Config().mount_drive
             out["free_letters"] = self._plat.free_letters(out["drive"])
+            try:
+                cache = load_config(self._paths).mount_cache_dir or ""
+            except (OSError, ValueError):
+                cache = ""
+            disk = cache[:2].upper() if cache else ""
+            out["cache_disk"] = disk
+            out["cache_dir"] = cache
+            out["cache_ok"] = not disk or bool(self._plat.disk_present(disk))
+        out["disks"] = self._plat.disks()
         return out
+
+    @_step
+    def set_cache_disk(self, disk: str) -> dict:
+        """Geçici dosyaların (rclone ön belleği) duracağı disk. "" = TgDisk veri klasörü.
+        Açık sürücü kapanıp yeniden açılır (pencere `restart` görünce bekler). Kurulumun son
+        ayar sayfasında da (kasa yazılmadan önce) çağrılır."""
+        self._require_default_home()
+        disk = (disk or "").strip().upper()
+        if disk and not re.fullmatch(r"[C-Z]:", disk):
+            raise WizardError("Geçerli bir disk seçin.")
+        if disk and not self._plat.disk_present(disk):
+            raise WizardError(f"{disk} diski bu bilgisayarda bulunamadı. Başka bir disk seçin.")
+        cfg = load_config(self._paths)
+        new = f"{disk}\\TgDisk-cache" if disk else None
+        running = (new or "") != (cfg.mount_cache_dir or "") and bool(
+            self._plat.drive_running(self._paths))
+        cfg.mount_cache_dir = new
+        save_config(self._paths, cfg)
+        if running:
+            self._plat.stop_drive(self._paths)
+        return {"ok": True, "cache_disk": disk, "restart": running}
 
     @_step
     def set_drive_letter(self, letter: str) -> dict:
