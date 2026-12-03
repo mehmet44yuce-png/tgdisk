@@ -1,0 +1,399 @@
+"use strict";
+
+// Python tarafı (tgdisk/gui/wizard.py → Wizard). Her çağrı {ok, ...} ya da {ok:false, error} döner.
+const api = () => window.pywebview.api;
+
+const $ = (id) => document.getElementById(id);
+const pages = [...document.querySelectorAll("section[data-page]")];
+let current = 0;
+let info = { default_home: true };
+let recovery = false;
+let qrTimer = null;
+let qrPolling = false;
+let selectedChannel = null;
+let done = null;
+
+const NEXT_LABEL = {
+  baslangic: "Başla", kod: "Devam", giris: "Devam", kanal: "Devam",
+  parola: "Kasayı aç", kurulum: "Kurulumu bitir", bitti: "Kapat",
+};
+
+function page() { return pages[current].dataset.page; }
+
+function show(name) {
+  stopQr();
+  current = pages.findIndex((p) => p.dataset.page === name);
+  pages.forEach((p, i) => { p.hidden = i !== current; });
+  document.querySelectorAll(".progress li").forEach((li, i) => {
+    li.className = i < current ? "done" : i === current ? "now" : "";
+  });
+  $("band-step").textContent = `Adım ${current + 1} / ${pages.length}: ${pages[current].dataset.name}`;
+  $("next").textContent = NEXT_LABEL[name];
+  $("next").hidden = name === "giris";
+  $("back").hidden = !["kod", "giris", "kanal", "parola"].includes(name);
+  $("extra").hidden = true;
+  setError("");
+  const first = pages[current].querySelector("input, textarea");
+  if (first) first.focus();
+}
+
+function setError(msg) {
+  const el = pages[current].querySelector(".error");
+  if (el) el.textContent = msg || "";
+}
+
+function busy(on) {
+  document.querySelectorAll("footer button, main button").forEach((b) => { b.disabled = on; });
+}
+
+async function call(fn) {
+  busy(true);
+  try {
+    const r = await fn();
+    if (!r || !r.ok) setError(r ? r.error : "Yanıt alınamadı.");
+    return r && r.ok ? r : null;
+  } finally {
+    busy(false);
+  }
+}
+
+// ------------------------------------------------------------ başlangıç
+
+async function init() {
+  const r = await api().state();
+  if (!r.ok) { setError(r.error); return; }
+  info = r;
+  $("winfsp-note").hidden = r.winfsp;
+  $("autostart-row").hidden = !r.default_home;
+  if (r.installed) renderInstalled(r);
+}
+
+// ------------------------------------------------------------ kurulu bilgisayar
+
+function renderInstalled(r) {
+  const drive = r.drive || "T:";
+  $("start-title").textContent = "TgDisk bu bilgisayarda kurulu";
+  $("join-intro").hidden = true;
+  $("winfsp-note").hidden = true;
+  $("installed-panel").hidden = false;
+  $("next").textContent = "Kapat";
+  $("next").dataset.close = "1";
+  $("drive-status").textContent = r.running ? `${drive} sürücüsü açık.`
+    : `${drive} sürücüsü şu an kapalı.`;
+  $("start-now").textContent = `${drive} sürücüsünü şimdi aç`;
+  $("start-now").hidden = r.running || !r.default_home || !r.remembered;
+  $("autostart-installed-row").hidden = !r.default_home || r.autostart === "foreign";
+  $("autostart-installed").checked = r.autostart === "on";
+  $("autostart-foreign").hidden = !r.default_home || r.autostart !== "foreign";
+  $("remember-box").hidden = r.remembered;
+  const extra = $("extra");
+  extra.hidden = r.winfsp || !r.default_home;
+  extra.textContent = "WinFsp'i kur";
+  extra.onclick = async () => {
+    $("start-busy").hidden = false;
+    try {
+      const w = await call(() => api().install_winfsp());
+      if (w && !w.winfsp) setError("WinFsp kurulamadı. Windows izin penceresinde Evet'e " +
+        "bastığınızdan emin olup yeniden deneyin.");
+    } finally {
+      $("start-busy").hidden = true;
+    }
+    refreshInstalled();
+  };
+}
+
+async function refreshInstalled() {
+  const r = await api().state();
+  if (r.ok) { info = r; renderInstalled(r); }
+}
+
+$("start-now").addEventListener("click", async () => {
+  const r = await call(() => api().start_now());
+  if (!r) return;
+  $("start-now").hidden = true;
+  if (!r.started) { refreshInstalled(); return; }
+  $("drive-status").textContent = `${r.drive} sürücüsü açılıyor...`;
+  waitForDrive(r.drive, 0, $("drive-status"));
+});
+
+$("autostart-installed").addEventListener("change", async () => {
+  const box = $("autostart-installed");
+  const r = await call(() => api().set_autostart(box.checked));
+  if (!r) { box.checked = !box.checked; return; }
+  refreshInstalled();
+});
+
+$("remember-btn").addEventListener("click", async () => {
+  const pw = $("remember-pw").value;
+  if (!pw) { setError("Parolayı yazın."); return; }
+  if (await call(() => api().remember_password(pw, false))) {
+    $("remember-pw").value = "";
+    refreshInstalled();
+  }
+});
+
+$("show-code").addEventListener("click", async () => {
+  const r = await call(() => api().show_code());
+  if (!r) return;
+  $("code-out").value = r.code;
+  $("code-out").hidden = false;
+  $("code-out-note").hidden = false;
+  $("code-out").select();
+});
+
+// ------------------------------------------------------------ kurulum kodu
+
+$("manual-toggle").addEventListener("click", () => {
+  $("manual").hidden = !$("manual").hidden;
+});
+$("open-telegram-site").addEventListener("click", () => api().open_url("https://my.telegram.org"));
+
+async function submitCode() {
+  const code = $("code").value.trim();
+  if (code || $("manual").hidden) {
+    if (!code) { setError("Kurulum kodunu yapıştırın."); return; }
+    if (!(await call(() => api().set_code(code)))) return;
+  } else if (!(await call(() => api().set_api($("api-id").value, $("api-hash").value)))) {
+    return;
+  }
+  show("giris");
+  selectTab("qr");
+}
+
+// ------------------------------------------------------------ Telegram girişi
+
+function selectTab(which) {
+  $("tab-qr").setAttribute("aria-selected", String(which === "qr"));
+  $("tab-phone").setAttribute("aria-selected", String(which === "phone"));
+  $("pane-qr").hidden = which !== "qr";
+  $("pane-phone").hidden = which !== "phone";
+  $("twofa-step").hidden = true;
+  setError("");
+  if (which === "qr") startQr();
+  else {
+    stopQr();
+    api().cancel();
+    $("phone-step").hidden = false;
+    $("code-step").hidden = true;
+    $("phone").focus();
+  }
+}
+
+$("tab-qr").addEventListener("click", () => selectTab("qr"));
+$("tab-phone").addEventListener("click", () => selectTab("phone"));
+$("qr-again").addEventListener("click", () => startQr());
+
+function stopQr() {
+  if (qrTimer) clearInterval(qrTimer);
+  qrTimer = null;
+}
+
+async function startQr() {
+  stopQr();
+  $("qr-expired").hidden = true;
+  $("qr").innerHTML = '<span class="muted">QR kodu hazırlanıyor...</span>';
+  const r = await call(() => api().qr_start());
+  if (!r) { $("qr").innerHTML = ""; return; }
+  $("qr").innerHTML = r.svg;            // Python'un yerelde çizdiği SVG
+  qrTimer = setInterval(pollQr, 1500);
+}
+
+async function pollQr() {
+  if (qrPolling) return;
+  qrPolling = true;
+  try {
+    const r = await api().qr_poll();
+    if (!r.ok) { stopQr(); setError(r.error); return; }
+    if (r.status === "waiting") { if (r.svg) $("qr").innerHTML = r.svg; return; }
+    stopQr();
+    if (r.status === "expired") { $("qr").innerHTML = ""; $("qr-expired").hidden = false; }
+    else loginStep(r);
+  } finally {
+    qrPolling = false;
+  }
+}
+
+function loginStep(r) {
+  if (r.status === "password") {
+    $("twofa-step").hidden = false;
+    $("twofa").focus();
+  } else if (r.status === "done") {
+    enterChannels();
+  }
+}
+
+$("send-code").addEventListener("click", async () => {
+  const r = await call(() => api().phone_start($("phone").value));
+  if (!r) return;
+  $("phone-step").hidden = true;
+  $("code-step").hidden = false;
+  $("code-sent").textContent = `${r.phone} numarasına Telegram'dan bir kod gönderildi. ` +
+    "Kod, telefonunuzdaki Telegram uygulamasına gelir.";
+  $("tg-code").focus();
+});
+
+$("check-code").addEventListener("click", async () => {
+  const r = await call(() => api().phone_code($("tg-code").value));
+  if (r) { $("code-step").hidden = r.status === "password"; loginStep(r); }
+});
+
+$("check-twofa").addEventListener("click", async () => {
+  const r = await call(() => api().twofa($("twofa").value));
+  if (r) loginStep(r);
+});
+
+// ------------------------------------------------------------ kanal
+
+async function enterChannels() {
+  show("kanal");
+  const box = $("channels");
+  box.textContent = "";
+  const r = await call(() => api().channels());
+  if (!r) {
+    const extra = $("extra");             // ağ hatası: girişi baştan yapmadan yeniden dene
+    extra.textContent = "Yeniden dene";
+    extra.hidden = false;
+    extra.onclick = enterChannels;
+    return;
+  }
+  selectedChannel = r.selected;
+  for (const ch of r.channels) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "channel";
+    input.checked = ch.index === r.selected;
+    input.addEventListener("change", () => { selectedChannel = ch.index; });
+    const span = document.createElement("span");
+    span.textContent = ch.title || "(adsız kanal)";      // Telegram'dan gelen ad: metin olarak
+    label.append(input, span);
+    box.append(label);
+  }
+}
+
+async function submitChannel() {
+  if (selectedChannel === null) { setError("Listeden bir kanal seçin."); return; }
+  if (await call(() => api().choose_channel(selectedChannel))) show("parola");
+}
+
+// ------------------------------------------------------------ parola
+
+$("rk-toggle").addEventListener("click", () => {
+  recovery = !recovery;
+  $("pw-box").hidden = recovery;
+  $("rk-box").hidden = !recovery;
+  $("rk-toggle").textContent = recovery ? "Parolamla gireceğim"
+    : "Parolamı unuttum, kurtarma anahtarıyla gireceğim";
+});
+
+async function submitUnlock() {
+  const secret = recovery ? $("vault-rk").value : $("vault-pw").value;
+  if (!secret) { setError(recovery ? "Kurtarma anahtarını yazın." : "Parolayı yazın."); return; }
+  $("unlock-busy").hidden = false;
+  try {
+    if (await call(() => api().unlock(secret, recovery))) {
+      $("vault-pw").value = "";
+      $("vault-rk").value = "";
+      show("kurulum");
+    }
+  } finally {
+    $("unlock-busy").hidden = true;
+  }
+}
+
+// ------------------------------------------------------------ bitiş
+
+async function submitFinish() {
+  const r = await call(() => api().finish(info.default_home && $("autostart").checked));
+  if (!r) return;
+  done = r;
+  show("bitti");
+  renderDone();
+}
+
+function renderDone() {
+  const r = done;
+  $("done-warning").hidden = !r.warning;
+  $("done-warning").textContent = r.warning || "";
+  const extra = $("extra");
+  if (r.started) {
+    $("done-title").textContent = "Kurulum tamam";
+    $("done-status").textContent = `${r.drive} sürücüsü hazırlanıyor...`;
+    waitForDrive(r.drive, 0, $("done-status"));
+  } else if (r.warning && r.warning.includes("WinFsp")) {
+    $("done-status").textContent = "Dosyalarınız bu bilgisayara bağlandı. Sürücünün " +
+      "açılması için bir bileşen daha gerekiyor.";
+    extra.textContent = "WinFsp'i kur";
+    extra.hidden = false;
+    extra.onclick = installWinfsp;
+  } else {
+    $("done-status").textContent = "Dosyalarınız bu bilgisayara bağlandı.";
+  }
+}
+
+async function waitForDrive(drive, tries, status) {
+  const r = await api().drive_ready();
+  if (r.ok && r.ready) {
+    status.textContent = `${drive} hazır. Dosyalarınızı Gezgin'de açabilirsiniz.`;
+    const extra = $("extra");
+    extra.textContent = "Gezgin'de aç";
+    extra.hidden = false;
+    extra.onclick = () => api().open_drive();
+    return;
+  }
+  if (tries >= 45) {
+    status.textContent = `${drive} henüz görünmedi. Biraz sonra Gezgin'de ` +
+      "Bu bilgisayar altında görünür; görünmezse bilgisayarı yeniden başlatın.";
+    return;
+  }
+  setTimeout(() => waitForDrive(drive, tries + 1, status), 2000);
+}
+
+async function installWinfsp() {
+  $("winfsp-busy").hidden = false;
+  try {
+    const r = await call(() => api().install_winfsp());
+    if (!r) return;
+    if (!r.winfsp) {
+      setError("WinFsp kurulamadı. Windows izin penceresinde Evet'e bastığınızdan emin olup " +
+        "yeniden deneyin.");
+      return;
+    }
+    const again = await call(() => api().finish(info.default_home && $("autostart").checked));
+    if (again) { done = again; renderDone(); }
+  } finally {
+    $("winfsp-busy").hidden = true;
+  }
+}
+
+// ------------------------------------------------------------ düğmeler
+
+$("next").addEventListener("click", () => {
+  if ($("next").dataset.close || page() === "bitti") { api().close_window(); return; }
+  ({
+    baslangic: () => show("kod"),
+    kod: submitCode,
+    kanal: submitChannel,
+    parola: submitUnlock,
+    kurulum: submitFinish,
+  })[page()]();
+});
+
+$("back").addEventListener("click", () => {
+  // kanal → giriş: yanlış hesapla girildiyse oturum kapatılır, giriş baştan yapılır
+  const prev = { kod: "baslangic", giris: "kod", kanal: "giris", parola: "kanal" }[page()];
+  if (page() === "giris" || page() === "kanal") api().cancel();
+  if (prev === "kanal") enterChannels();
+  else if (prev === "giris") { show("giris"); selectTab("qr"); }
+  else show(prev);
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.target.tagName === "TEXTAREA") return;
+  const id = e.target.id;
+  const target = { phone: "send-code", "tg-code": "check-code", twofa: "check-twofa" }[id];
+  if (target) $(target).click();
+  else if (!$("next").hidden && !$("next").disabled) $("next").click();
+});
+
+window.addEventListener("pywebviewready", () => { show("baslangic"); init(); });

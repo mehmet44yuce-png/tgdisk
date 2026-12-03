@@ -47,6 +47,10 @@ def find_rclone(explicit: str | None) -> str:
         if Path(explicit).is_file():
             return explicit
         raise MountError(f"rclone bulunamadı: {explicit}")
+    if getattr(sys, "frozen", False):            # kurulum paketi: rclone.exe yanında gelir
+        bundled = Path(sys.executable).with_name("rclone.exe")
+        if bundled.is_file():
+            return str(bundled)
     found = shutil.which("rclone")
     if found:
         return found
@@ -126,12 +130,21 @@ def _write_status(home: Path, drive: str, pending: int, extra: dict | None = Non
     os.replace(tmp, status_file(home))
 
 
-def autostart_vbs(python_exe: str) -> str:
-    """Windows açılışında gizli başlatıcı (wscript + Run ..., 0, True; pencere açmaz)."""
-    exe = python_exe
+def launch_command(executable: str, frozen: bool) -> str:
+    """Arka plan sürücüsünü başlatan komut satırı. Paketlenmiş kurulumda (exe) çalışan
+    program sihirbaz olsa da komut yanındaki konsol programı tgdisk.exe'dir; geliştirme
+    kurulumunda python.exe (pythonw değil: gizli konsol alt süreçlere miras kalır)."""
+    if frozen:
+        return f'"{Path(executable).with_name("tgdisk.exe")}" mount --background'
+    exe = executable
     if exe.lower().endswith("pythonw.exe"):
         exe = exe[: -len("pythonw.exe")] + "python.exe"
-    cmd = f'""{exe}"" -m tgdisk mount --background'
+    return f'"{exe}" -m tgdisk mount --background'
+
+
+def autostart_vbs(command: str) -> str:
+    """Gizli başlatıcı (wscript + Run ..., 0, True; pencere açmaz). command: launch_command."""
+    cmd = command.replace('"', '""')
     return ("' TgDisk: T: sürücüsünü Windows açılışında gizli başlatır.\r\n"
             "' Oluşturan: tgdisk autostart on   Kaldırmak için: tgdisk autostart off\r\n"
             "Option Explicit\r\n"

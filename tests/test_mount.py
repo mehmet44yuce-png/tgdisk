@@ -8,7 +8,8 @@ from tgdisk.mount import (MountError, autostart_vbs, find_rclone, pending_upload
 
 
 def test_autostart_vbs_runs_hidden_and_waits():
-    vbs = autostart_vbs(r"C:\TgDisk\.venv\Scripts\pythonw.exe")
+    from tgdisk.mount import launch_command
+    vbs = autostart_vbs(launch_command(r"C:\TgDisk\.venv\Scripts\pythonw.exe", frozen=False))
     # pythonw yerine python (gizli konsol alt süreçlere miras kalır), pencere 0, bekle True
     assert r'sh.Run("""C:\TgDisk\.venv\Scripts\python.exe"" -m tgdisk mount --background", 0, True)' in vbs
     assert "WScript.Quit rc" in vbs

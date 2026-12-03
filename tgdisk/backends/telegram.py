@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from collections import OrderedDict
 from pathlib import Path
@@ -75,7 +76,7 @@ class TelegramBackend(Backend):
         return utils.get_display_name(me)
 
     async def login_qr(self, show_url: Callable[[str], Awaitable[None] | None],
-                       password: Callable[[], str], timeout: int = 120) -> str:
+                       password: Callable[[], str | Awaitable[str]], timeout: int = 120) -> str:
         """Telegram uygulamasıyla QR okutarak giriş. QR içeriği (tg://login?...) show_url'e verilir."""
         await self.client.connect()
         qr = await self.client.qr_login()
@@ -92,7 +93,17 @@ class TelegramBackend(Backend):
                     raise BackendError("QR ile giriş zaman aşımına uğradı")
                 await qr.recreate()
             except errors.SessionPasswordNeededError:
-                await self.client.sign_in(password=password())
+                # telefonla girişteki gibi: yanlış iki adımlı parolada 3 kez sorar
+                for attempt in range(3):
+                    pw = password()
+                    if inspect.isawaitable(pw):
+                        pw = await pw
+                    try:
+                        await self.client.sign_in(password=pw)
+                        break
+                    except errors.PasswordHashInvalidError:
+                        if attempt == 2:
+                            raise
                 break
         self._save_session()
         me = await self.client.get_me()

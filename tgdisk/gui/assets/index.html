@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TgDisk Kurulum Sihirbazı</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="band">
+  <div class="glyph" aria-hidden="true">T:</div>
+  <div class="band-text">
+    <p class="band-title">TgDisk'i bu bilgisayara kur</p>
+    <ol class="progress" aria-label="Kurulum adımları">
+      <li></li><li></li><li></li><li></li><li></li><li></li><li></li>
+    </ol>
+    <p class="band-step" id="band-step"></p>
+  </div>
+</header>
+
+<main>
+  <!-- 1 -->
+  <section data-page="baslangic" data-name="Başlangıç">
+    <h1 id="start-title">Aynı dosyalar, bu bilgisayarda da</h1>
+    <div id="join-intro">
+      <p>Asıl bilgisayarınızdaki TgDisk dosyaları bu bilgisayarda da <b>T:</b> sürücüsü olarak
+        açılır. Bir bilgisayarda yaptığınız değişiklik diğerinde de görünür.</p>
+      <p>Gerekenler: asıl bilgisayarınız, Telegram yüklü telefonunuz ve TgDisk parolanız.</p>
+    </div>
+    <div class="installed" id="installed-panel" hidden>
+      <p id="drive-status"></p>
+      <div id="remember-box" hidden>
+        <p>Sürücü açılırken parola sorulmasın diye TgDisk parolanızı bir kez girin.</p>
+        <label for="remember-pw">TgDisk parolası</label>
+        <input id="remember-pw" type="password" autocomplete="off">
+        <p><button type="button" class="secondary" id="remember-btn">Parolayı hatırla</button></p>
+      </div>
+      <p><button type="button" class="secondary" id="start-now" hidden></button></p>
+      <label class="check" id="autostart-installed-row">
+        <input type="checkbox" id="autostart-installed">
+        <span>T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
+      </label>
+      <p class="muted" id="autostart-foreign" hidden>Windows açılışı başka bir TgDisk kurulumunu
+        başlatıyor; buradan değiştirilmez.</p>
+      <p><button type="button" class="link" id="show-code">Kurulum kodunu göster</button>
+        (başka bir bilgisayarı eklemek için)</p>
+      <textarea id="code-out" rows="3" readonly spellcheck="false" hidden></textarea>
+      <p class="muted" id="code-out-note" hidden>Kodu kopyalayıp kendinize gönderin (ör. e-posta),
+        diğer bilgisayardaki sihirbaza yapıştırın. Kod hesabınıza ve dosyalarınıza erişim vermez.</p>
+    </div>
+    <div class="note">
+      <p>TgDisk için ayrı bir Telegram hesabı kullanmanız önerilir. Önemli dosyalarınızın
+        başka bir kopyasını da her zaman saklayın.</p>
+    </div>
+    <p class="warn" id="winfsp-note" hidden>Bu bilgisayarda sürücü bileşeni (WinFsp) bulunamadı.
+      Kurulumun sonunda kurmanız istenecek.</p>
+    <p class="busy" id="start-busy" hidden>WinFsp kuruluyor. Windows izin isterse
+      <b>Evet</b>'e basın.</p>
+    <p class="error" role="alert"></p>
+  </section>
+
+  <!-- 2 -->
+  <section data-page="kod" data-name="Kurulum kodu" hidden>
+    <h1>Kurulum kodunu yapıştırın</h1>
+    <p>Asıl bilgisayarda <b>TgDisk Kurulum Sihirbazı</b>'nı açıp <b>Kurulum kodunu göster</b>'e
+      basın. Orada sihirbaz yoksa bir komut penceresinde şunu yazın:</p>
+    <p class="command">tgdisk kurulum-kodu</p>
+    <p><b>TGD1-</b> ile başlayan kodu kendinize gönderin (ör. e-posta) ve buraya
+      yapıştırın.</p>
+    <label for="code">Kurulum kodu</label>
+    <textarea id="code" rows="3" spellcheck="false" autocomplete="off"
+              placeholder="TGD1-..."></textarea>
+    <p><button type="button" class="link" id="manual-toggle">Kurulum kodum yok, API
+      bilgilerini elle gireceğim</button></p>
+    <div id="manual" hidden>
+      <p>API bilgileri <button type="button" class="link" id="open-telegram-site">my.telegram.org</button>
+        sitesinde, <i>API development tools</i> bölümünde yazar.</p>
+      <label for="api-id">API ID</label>
+      <input id="api-id" inputmode="numeric" autocomplete="off">
+      <label for="api-hash">API hash</label>
+      <input id="api-hash" autocomplete="off" spellcheck="false">
+    </div>
+    <p class="error" role="alert"></p>
+  </section>
+
+  <!-- 3 -->
+  <section data-page="giris" data-name="Telegram girişi" hidden>
+    <h1>Telegram'a giriş</h1>
+    <p>Asıl bilgisayarda kullandığınız Telegram hesabıyla giriş yapın.</p>
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" id="tab-qr" aria-selected="true">QR kodla</button>
+      <button type="button" role="tab" id="tab-phone" aria-selected="false">Telefon numarasıyla</button>
+    </div>
+    <div id="pane-qr">
+      <div class="qr-row">
+        <div class="qr" id="qr"><span class="muted">QR kodu hazırlanıyor...</span></div>
+        <p>Telefonunuzda Telegram'ı açın: <b>Ayarlar → Cihazlar → Masaüstü cihazı bağla</b>
+          ve bu kodu okutun.</p>
+      </div>
+      <p id="qr-expired" hidden>QR kodunun süresi doldu.
+        <button type="button" class="link" id="qr-again">Yeni QR kodu al</button></p>
+    </div>
+    <div id="pane-phone" hidden>
+      <div id="phone-step">
+        <label for="phone">Telefon numarası</label>
+        <input id="phone" inputmode="tel" autocomplete="off" placeholder="0532 123 45 67">
+        <p><button type="button" class="secondary" id="send-code">Kod gönder</button></p>
+      </div>
+      <div id="code-step" hidden>
+        <p id="code-sent"></p>
+        <label for="tg-code">Telegram'dan gelen kod</label>
+        <input id="tg-code" inputmode="numeric" autocomplete="one-time-code">
+        <p><button type="button" class="secondary" id="check-code">Kodu onayla</button></p>
+      </div>
+    </div>
+    <div id="twofa-step" hidden>
+      <p>Bu hesapta iki adımlı doğrulama açık.</p>
+      <label for="twofa">İki adımlı doğrulama parolası</label>
+      <input id="twofa" type="password" autocomplete="off">
+      <p><button type="button" class="secondary" id="check-twofa">Parolayı onayla</button></p>
+    </div>
+    <p class="error" role="alert"></p>
+  </section>
+
+  <!-- 4 -->
+  <section data-page="kanal" data-name="Kanal" hidden>
+    <h1>TgDisk kanalını seçin</h1>
+    <p>Dosyalarınızın durduğu kanal. Kurulum kodundaki kanal önceden seçilidir.</p>
+    <div class="channels" id="channels" role="radiogroup"></div>
+    <p class="error" role="alert"></p>
+  </section>
+
+  <!-- 5 -->
+  <section data-page="parola" data-name="Parola" hidden>
+    <h1>TgDisk parolanız</h1>
+    <p>Asıl bilgisayarda TgDisk'i kurarken belirlediğiniz parola.</p>
+    <div id="pw-box">
+      <label for="vault-pw">Parola</label>
+      <input id="vault-pw" type="password" autocomplete="off">
+    </div>
+    <div id="rk-box" hidden>
+      <label for="vault-rk">Kurtarma anahtarı</label>
+      <input id="vault-rk" autocomplete="off" spellcheck="false">
+    </div>
+    <p><button type="button" class="link" id="rk-toggle">Parolamı unuttum, kurtarma anahtarıyla
+      gireceğim</button></p>
+    <p class="busy" id="unlock-busy" hidden>Dosya listesi indiriliyor. Bu birkaç dakika
+      sürebilir; pencereyi kapatmayın.</p>
+    <p class="error" role="alert"></p>
+  </section>
+
+  <!-- 6 -->
+  <section data-page="kurulum" data-name="Ayarlar" hidden>
+    <h1>Son ayar</h1>
+    <p>Parolanız bu bilgisayarda Windows hesabınıza bağlı olarak saklanır; T: açılırken
+      sorulmaz.</p>
+    <label class="check" id="autostart-row">
+      <input type="checkbox" id="autostart" checked>
+      <span>T: sürücüsü Windows açılışında kendiliğinden gelsin</span>
+    </label>
+    <p class="error" role="alert"></p>
+  </section>
+
+  <!-- 7 -->
+  <section data-page="bitti" data-name="Bitti" hidden>
+    <h1 id="done-title">Kurulum tamam</h1>
+    <p id="done-status"></p>
+    <p class="warn" id="done-warning" hidden></p>
+    <p class="busy" id="winfsp-busy" hidden>WinFsp kuruluyor. Windows izin isterse
+      <b>Evet</b>'e basın.</p>
+    <p class="error" role="alert"></p>
+  </section>
+</main>
+
+<footer>
+  <button type="button" class="secondary" id="back">Geri</button>
+  <span class="spacer"></span>
+  <button type="button" class="secondary" id="extra" hidden></button>
+  <button type="button" class="primary" id="next">Başla</button>
+</footer>
+<script src="app.js"></script>
+</body>
+</html>
