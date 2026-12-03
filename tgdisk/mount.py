@@ -251,6 +251,14 @@ def launch_command(executable: str, frozen: bool) -> str:
     return f'"{exe}" -m tgdisk mount --background'
 
 
+def launch_argv(executable: str, frozen: bool) -> list[str]:
+    """Linux: arka plan sürücüsünü başlatan argümanlar (paketlenmişse yandaki tgdisk)."""
+    if frozen:
+        import posixpath
+        return [posixpath.join(posixpath.dirname(executable), "tgdisk"), "mount", "--background"]
+    return [executable, "-m", "tgdisk", "mount", "--background"]
+
+
 def autostart_vbs(command: str) -> str:
     """Gizli başlatıcı (wscript + Run ..., 0, True; pencere açmaz). command: launch_command."""
     cmd = command.replace('"', '""')

@@ -21,9 +21,17 @@ VBS_NAME = "tgdisk-mount.vbs"
 START_VBS_NAME = "tgdisk-start.vbs"
 
 
+def _lx():
+    """Linux'ta .desktop uygulaması (autostart_linux), Windows'ta None."""
+    if sys.platform.startswith("linux"):
+        from . import autostart_linux
+        return autostart_linux
+    return None
+
+
 def _require_windows() -> None:
     if sys.platform != "win32":
-        raise AppError("Otomatik başlatma yalnızca Windows'ta")
+        raise AppError("Otomatik başlatma yalnızca Windows ve Linux'ta")
 
 
 def is_running(paths: Paths) -> bool:
@@ -90,6 +98,8 @@ def _vbs_command(text: str) -> str | None:
 
 
 def is_ours(paths: Paths) -> bool:
+    if _lx():
+        return _lx().is_ours(paths)
     target = current_target()
     if target is None:
         return True
@@ -105,6 +115,8 @@ def is_ours(paths: Paths) -> bool:
 
 def autostart_state(paths: Paths) -> str:
     """"off": kayıt yok; "on": kayıt bu programın; "foreign": başka bir kurulumun."""
+    if _lx():
+        return _lx().autostart_state(paths)
     if current_target() is None:
         return "off"
     return "on" if is_ours(paths) else "foreign"
@@ -113,6 +125,8 @@ def autostart_state(paths: Paths) -> str:
 def refresh_autostart(paths: Paths) -> bool:
     """Kurulum programı güncellemeden sonra: kayıt varsa ve bu programınsa VBS'i ve kaydı
     yeniden yazar (yeni biçim). Kapalıysa açmaz, başkasınınsa dokunmaz."""
+    if _lx():
+        return _lx().refresh_autostart(paths)
     _require_windows()
     if autostart_state(paths) != "on":
         return False
@@ -134,6 +148,8 @@ def _launch_vbs(vbs: Path) -> None:
 def enable_autostart(paths: Paths, start_now: bool, force: bool = False) -> str:
     """Açılış kaydını yazar ("on"); kayıt başka bir programı gösteriyorsa ve force yoksa
     dokunmaz ("skipped-foreign"). start_now ise sürücüyü hemen de başlatır."""
+    if _lx():
+        return _lx().enable_autostart(paths, start_now, force, is_running=is_running)
     _require_windows()
     if not force and not is_ours(paths):
         return "skipped-foreign"
@@ -159,6 +175,8 @@ def _delete_run() -> None:
 def disable_autostart(paths: Paths, only_ours: bool = False) -> bool:
     """Açılış kaydını siler. only_ours: kayıt başka bir kurulumu gösteriyorsa dokunmaz
     (kaldırıcı geliştirme kurulumunun kaydını silmesin). Silindiyse True."""
+    if _lx():
+        return _lx().disable_autostart(paths, only_ours)
     _require_windows()
     if only_ours and not is_ours(paths):
         return False
@@ -176,6 +194,8 @@ def start_background(paths: Paths) -> bool:
     """Sürücüyü pencere açmadan şimdi başlatır (açılış kaydına dokunmaz). Zaten açıksa,
     parola hatırlanmamışsa ya da veri klasörü varsayılan değilse (deneme kurulumu asıl
     T:'yle çakışmasın) başlatmaz ve False döner."""
+    if _lx():
+        return _lx().start_background(paths, is_running, has_remembered_key)
     _require_windows()
     if (is_running(paths) or not has_remembered_key(paths)
             or paths.home.resolve() != default_home().resolve()):
