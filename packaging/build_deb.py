@@ -125,7 +125,7 @@ def main() -> None:
     _rclone(app)
     root = layout(app, WORK / "deb-kok", version, _icon_png(WORK / "tgdisk.png"))
     out = DIST / f"tgdisk_{version}_amd64.deb"
-    subprocess.run(["dpkg-deb", "--root-owner-group", "--build", str(root), str(out)],
+    subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(root), str(out)],
                    check=True)
     sha = write_sha(out)
     print(f"Paket: {out}\nÖzet:  {sha}")

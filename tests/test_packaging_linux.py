@@ -66,6 +66,11 @@ def test_sha_file_format(tmp_path):
         f"{hashlib.sha256(b'paket').hexdigest()}  tgdisk_0.4.0_amd64.deb\n")
 
 
+def test_deb_uses_xz_for_older_dpkg():
+    src = (PKG / "build_deb.py").read_text(encoding="utf-8")
+    assert '"-Zxz"' in src                  # zstd (Ubuntu 22.04 varsayılanı) eski dpkg'de açılmaz
+
+
 def test_rclone_linux_pinned():
     v = _load("versions")
     assert re.fullmatch(r"[0-9a-f]{64}", v.RCLONE_LINUX_ZIP_SHA256)
