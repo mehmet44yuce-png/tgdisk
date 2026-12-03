@@ -64,6 +64,7 @@ def test_write_status_includes_extra(tmp_path):
     assert st["pending"] == 1 and st["sync_unsent"] == 3
 
 
+@pytest.mark.windows
 def test_rclone_args_core_flags(tmp_path):
     args = rclone_args("C:/x/rclone.exe", drive="T:", cache_dir=tmp_path / "cache",
                        cache_size="20G", rc_port=5555, log_file=tmp_path / "r.log")
@@ -256,6 +257,7 @@ async def test_drain_waits_only_for_file_in_progress(tmp_path, monkeypatch):
     assert _t.monotonic() - t0 < 1.5
 
 
+@pytest.mark.windows
 def test_missing_cache_disk_gives_clear_error(tmp_path, monkeypatch):
     from tgdisk.config import Config
     from tgdisk.mount import cache_dir_for
@@ -267,6 +269,7 @@ def test_missing_cache_disk_gives_clear_error(tmp_path, monkeypatch):
     assert "Q:" in msg and "Ayarlar" in msg and len(msg) <= 90
 
 
+@pytest.mark.windows
 def test_default_cache_dir_is_created(tmp_path):
     from tgdisk.config import Config
     from tgdisk.mount import cache_dir_for
