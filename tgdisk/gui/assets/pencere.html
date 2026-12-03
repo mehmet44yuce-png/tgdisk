@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TgDisk</title>
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="pencere.css">
+</head>
+<body class="win">
+<header class="band">
+  <div class="glyph" aria-hidden="true">T:</div>
+  <div class="band-text">
+    <p class="band-title" id="win-title">TgDisk</p>
+    <p class="band-step" id="win-sub"></p>
+  </div>
+  <div class="band-side">
+    <button type="button" class="kod" id="win-kod" title="Pencere kodu: tıklayınca kopyalanır"></button>
+    <span class="band-version" id="win-version"></span>
+  </div>
+</header>
+
+<!-- P-0001 Güncellemeler -->
+<section class="pane" data-pencere="guncellemeler" data-kod="P-0001" hidden>
+  <div class="filters">
+    <input id="search" type="search" placeholder="Güncellemelerde ara..." autocomplete="off">
+    <div class="chips" id="type-chips" role="group" aria-label="Türe göre süz"></div>
+  </div>
+  <div class="log">
+    <nav class="versions" id="version-list" aria-label="Sürümler"></nav>
+    <div class="cards" id="cards"></div>
+  </div>
+</section>
+
+<!-- P-0002 Yeni sürüm -->
+<section class="pane pad" data-pencere="yeni-surum" data-kod="P-0002" hidden>
+  <h1 id="new-version">Yeni sürüm denetleniyor...</h1>
+  <p class="muted" id="new-current"></p>
+  <div class="notes" id="new-notes"></div>
+  <p class="busy" id="update-progress" hidden></p>
+  <p class="muted">Güncelleme sırasında T: kısa bir süre kapanır; o an yüklenen dosya bitince
+    kapanır ve yeni sürümle kendiliğinden açılır.</p>
+  <p class="error" role="alert"></p>
+</section>
+
+<!-- P-0003 Toplu yükleme -->
+<section class="pane pad" data-pencere="toplu" data-kod="P-0003" hidden>
+  <h1>Büyük toplu yükleme</h1>
+  <p class="big" id="bulk-amount"></p>
+  <p>Bunu bir anda göndermek Telegram hesabınızın kısıtlanmasına yol açabilir. Güvenli hızda
+    günde en çok <b id="bulk-limit"></b> yüklenir; <span id="bulk-eta"></span></p>
+  <p id="bulk-space"></p>
+  <div class="note">
+    <p>TgDisk için ayrı bir Telegram hesabı kullanmanız önerilir. Önemli dosyalarınızın
+      başka bir kopyasını da her zaman saklayın.</p>
+  </div>
+  <p class="muted">Cevap vermezseniz güvenli hız geçerlidir. Dosyalarınız bu bilgisayarda bekler,
+    kaybolmaz. Seçiminizi tepsi simgesinden değiştirebilirsiniz.</p>
+  <p class="error" role="alert"></p>
+</section>
+
+<!-- P-0004 Sürücüyü kapat -->
+<section class="pane pad" data-pencere="kapat" data-kod="P-0004" hidden>
+  <h1 id="stop-title">Sürücüyü kapat</h1>
+  <p id="stop-pending"></p>
+  <p id="stop-reopen">Yeniden açmak için Başlat menüsünde <b>TgDisk</b>'e tıklayın.
+    Windows açılışında da kendiliğinden açılır.</p>
+  <p class="error" role="alert"></p>
+</section>
+
+<footer>
+  <span class="muted" id="footer-count"></span>
+  <span class="spacer"></span>
+  <button type="button" class="secondary" id="mark-all" hidden>Tümünü okundu işaretle</button>
+  <button type="button" class="secondary" id="later" hidden>Sonra</button>
+  <button type="button" class="primary" id="update-now" hidden>Şimdi güncelle</button>
+  <button type="button" class="secondary" id="bulk-risk" hidden>Riski alıyorum, hepsini yükle</button>
+  <button type="button" class="primary" id="bulk-safe" hidden>Güvenli hızda yükle</button>
+  <button type="button" class="primary" id="stop-confirm" hidden>Sürücüyü kapat</button>
+  <button type="button" class="secondary" id="close">Kapat</button>
+</footer>
+<script src="pencere.js"></script>
+</body>
+</html>
